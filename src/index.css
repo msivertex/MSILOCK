@@ -1,0 +1,1006 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Hind Siliguri", ui-sans-serif, system-ui, -apple-system,
+    BlinkMacSystemFont, "Segoe UI", "Noto Sans", sans-serif;
+  --font-bn: "Hind Siliguri", "Noto Sans Bengali", "Kohinoor Bangla", "Nirmala UI",
+    "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Hind Siliguri", ui-monospace, SFMono-Regular, Menlo, Monaco,
+    Consolas, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    font-optical-sizing: auto;
+    font-kerning: normal;
+    font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+    text-rendering: auto;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    -webkit-text-size-adjust: 100%;
+    background-color: #eef5f7;
+    color: #0f172a;
+    overflow-x: clip;
+    max-width: 100%;
+    overscroll-behavior-y: none;
+  }
+
+  /*
+   * Plus Jakarta Sans has a notably narrow built-in U+0020 space advance (0.170–0.180em vs
+   * ~0.25em in SF Pro/Inter/Hind Siliguri). In bold weights (600–800) and tight tracking,
+   * browsers/preview renderers can visually collapse inter-word gaps ("MSILOCK", "Vaultislocked").
+   * Calibrated Latin word-spacing restores ~0.23–0.27em natural spacing across iOS, Android & preview.
+   */
+  html:not([lang="bn"]) {
+    word-spacing: 0.06em;
+  }
+
+  html:not([lang="bn"]) :where(
+    h1,
+    h2,
+    h3,
+    h4,
+    strong,
+    b,
+    label,
+    button,
+    .font-semibold,
+    .font-bold,
+    .font-extrabold
+  ) {
+    word-spacing: 0.09em;
+  }
+
+  html:not([lang="bn"]) :where(h1, h2, .tracking-tight),
+  .font-extrabold {
+    word-spacing: 0.11em;
+  }
+
+  html.dark {
+    background-color: #060b14;
+    color: #f8fafc;
+    color-scheme: dark;
+  }
+
+  html[lang="bn"] {
+    font-family: var(--font-bn);
+    line-height: 1.66;
+    letter-spacing: 0;
+    word-spacing: 0.015em;
+    font-feature-settings: "kern" 1, "liga" 1, "clig" 1, "ccmp" 1, "abvs" 1, "blws" 1, "psts" 1;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    background-color: transparent;
+    color: inherit;
+    line-height: 1.55;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  #root {
+    min-height: 100dvh;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  /* Refined headline hierarchy with balanced wrapping */
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  html:not([lang="bn"]) h1 {
+    letter-spacing: -0.012em;
+  }
+
+  html:not([lang="bn"]) h2 {
+    letter-spacing: -0.008em;
+  }
+
+  /* Crisp lining + tabular numerals for all counts, metrics, timestamps, and 2FA codes */
+  .tabular-nums,
+  .font-mono {
+    font-variant-numeric: lining-nums tabular-nums;
+  }
+
+  .font-mono {
+    word-spacing: normal;
+  }
+
+  /* Dark-mode optical compensation so small light-on-dark labels remain crisp and legible */
+  html.dark :where(.text-xs, .text-\[11px\]) {
+    letter-spacing: 0.008em;
+  }
+
+  /* Prevent Bengali ascenders/matras and conjuncts (e.g. ভল্ট, পাসওয়ার্ড, সিকিউরিটি, ট্র্যাশ) from clipping */
+  html[lang="bn"] h1,
+  html[lang="bn"] h2,
+  html[lang="bn"] h3 {
+    line-height: 1.48;
+    letter-spacing: 0;
+  }
+
+  html[lang="bn"] p,
+  html[lang="bn"] li,
+  html[lang="bn"] dt,
+  html[lang="bn"] dd,
+  html[lang="bn"] label {
+    line-height: 1.62;
+    letter-spacing: 0;
+  }
+
+  html[lang="bn"] button,
+  html[lang="bn"] span {
+    letter-spacing: 0;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* ==========================================================================
+   * Mobile Readability Scale (< 640px only — desktop >= 640px remains untouched)
+   * Raises tiny 10-12px interface text to >= 13px, body/labels to >= 15px,
+   * placeholders to >= 14-15px, and inputs/selects to 16px (prevents iOS zoom).
+   * ========================================================================== */
+  @media (max-width: 639.98px) {
+    :root {
+      --text-xs: 0.8125rem;
+      --text-xs--line-height: 1.48;
+      --text-sm: 0.9375rem;
+      --text-sm--line-height: 1.5;
+    }
+
+    :where(
+      input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+      textarea,
+      select
+    ) {
+      font-size: max(1rem, 16px);
+    }
+
+    :where(input, textarea)::placeholder {
+      font-size: 0.9375rem;
+    }
+
+    html[lang="bn"] {
+      line-height: 1.66;
+    }
+
+    html[lang="bn"] p,
+    html[lang="bn"] li,
+    html[lang="bn"] dt,
+    html[lang="bn"] dd,
+    html[lang="bn"] label {
+      line-height: 1.62;
+    }
+  }
+
+  /* Universal high-contrast keyboard focus ring across Light and Dark themes */
+  :where(
+    button,
+    a[href],
+    input,
+    textarea,
+    select,
+    summary,
+    [role="button"],
+    [role="tab"],
+    [role="radio"],
+    [role="switch"],
+    [tabindex]:not([tabindex="-1"])
+  ):focus-visible {
+    outline: 2px solid #0f766e;
+    outline-offset: 2px;
+  }
+
+  html.dark
+    :where(
+      button,
+      a[href],
+      input,
+      textarea,
+      select,
+      summary,
+      [role="button"],
+      [role="tab"],
+      [role="radio"],
+      [role="switch"],
+      [tabindex]:not([tabindex="-1"])
+    ):focus-visible {
+    outline-color: #2dd4bf;
+  }
+
+  /* Skip-to-main-content keyboard navigation link */
+  .skip-link {
+    position: fixed;
+    left: 0.75rem;
+    top: 0.75rem;
+    z-index: 100;
+    transform: translateY(-200%);
+    border-radius: 0.75rem;
+    background-color: #0f172a;
+    color: #ffffff;
+    padding: 0.625rem 1rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    text-decoration: none;
+    box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.35);
+    transition: transform 120ms ease;
+  }
+
+  .skip-link:focus-visible {
+    transform: translateY(0);
+    outline: 2px solid #2dd4bf;
+    outline-offset: 2px;
+  }
+
+  html.dark .skip-link {
+    background-color: #2dd4bf;
+    color: #042f2e;
+  }
+}
+
+/* Mobile (<640px) readability floor & iOS input zoom guard (unlayered so it overrides utility classes on mobile only) */
+@media (max-width: 639.98px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: max(1rem, 16px);
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    font-size: 0.9375rem;
+  }
+
+  .text-\[10px\]:not([data-decorative="true"]),
+  .text-\[11px\]:not([data-decorative="true"]),
+  .text-\[12px\]:not([data-decorative="true"]) {
+    font-size: 0.8125rem;
+    line-height: 1.45;
+  }
+}
+
+/* Liquid Glass Ambient Mesh Canvas (Fixed behind translucent surfaces) */
+.liquid-canvas {
+  background-color: #eef5f7;
+  background-image:
+    radial-gradient(ellipse 80% 55% at 10% -5%, rgba(20, 184, 166, 0.2), transparent 58%),
+    radial-gradient(ellipse 65% 50% at 92% 8%, rgba(56, 189, 248, 0.16), transparent 55%),
+    radial-gradient(ellipse 70% 60% at 50% 100%, rgba(16, 185, 129, 0.12), transparent 60%);
+  background-attachment: fixed;
+}
+
+.dark .liquid-canvas {
+  background-color: #060b14;
+  background-image:
+    radial-gradient(ellipse 80% 55% at 12% -5%, rgba(20, 184, 166, 0.18), transparent 58%),
+    radial-gradient(ellipse 65% 50% at 90% 10%, rgba(56, 189, 248, 0.13), transparent 55%),
+    radial-gradient(ellipse 70% 55% at 50% 105%, rgba(16, 185, 129, 0.12), transparent 60%);
+  background-attachment: fixed;
+}
+
+/* Frosted Liquid Glass Card Surface */
+.glass-surface {
+  background: rgba(255, 255, 255, 0.76);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    0 8px 28px -8px rgba(15, 23, 42, 0.08),
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.dark .glass-surface {
+  background: rgba(15, 23, 42, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    0 12px 36px -10px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+/* Interactive Glass Card Hover */
+.glass-card-interactive {
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    background-color 180ms ease;
+}
+
+.glass-card-interactive:hover {
+  border-color: rgba(13, 148, 136, 0.35);
+  box-shadow:
+    0 14px 34px -10px rgba(15, 23, 42, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+.dark .glass-card-interactive:hover {
+  background: rgba(15, 23, 42, 0.78);
+  border-color: rgba(45, 212, 191, 0.35);
+  box-shadow:
+    0 16px 42px -12px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* Frosted Header, Bottom Bar & Side Rail */
+.glass-bar {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+
+.dark .glass-bar {
+  background: rgba(8, 14, 26, 0.78);
+}
+
+/* Recessed Glass Well */
+.glass-inset {
+  background: rgba(241, 245, 249, 0.68);
+  border: 1px solid rgba(203, 213, 225, 0.65);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.dark .glass-inset {
+  background: rgba(6, 11, 20, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+/* Minimal Premium MSI LOCK Surface Tokens (Light & Dark Glass) */
+.msi-card {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(18px) saturate(155%);
+  -webkit-backdrop-filter: blur(18px) saturate(155%);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow:
+    0 2px 10px -4px rgba(15, 23, 42, 0.06),
+    0 1px 2px rgba(15, 23, 42, 0.03);
+  transition:
+    border-color 180ms ease,
+    background-color 180ms ease,
+    box-shadow 180ms ease,
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.msi-card:hover {
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow:
+    0 6px 18px -6px rgba(15, 23, 42, 0.09),
+    0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.dark .msi-card {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    0 4px 16px -6px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.dark .msi-card:hover {
+  background: rgba(15, 23, 42, 0.82);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+/* Grouped Minimal Serial List Container */
+.msi-list-group {
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(18px) saturate(155%);
+  -webkit-backdrop-filter: blur(18px) saturate(155%);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow:
+    0 2px 12px -4px rgba(15, 23, 42, 0.06),
+    0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.dark .msi-list-group {
+  background: rgba(15, 23, 42, 0.74);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    0 6px 20px -8px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Interactive Serial List Row */
+.msi-row {
+  transition: background-color 150ms ease;
+}
+
+.msi-row:hover {
+  background: rgba(15, 23, 42, 0.028);
+}
+
+.dark .msi-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+/* Soft Rounded Icon Tile */
+.msi-icon-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 0.75rem;
+}
+
+/* Quiet Minimal Section Title */
+.msi-section-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #475569;
+}
+
+.dark .msi-section-title {
+  color: #94a3b8;
+}
+
+/* Modal / Bottom-Sheet Liquid Glass Surface */
+@keyframes glassSheetIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.glass-modal {
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 24px 64px -16px rgba(15, 23, 42, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  animation: glassSheetIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.dark .glass-modal {
+  background: rgba(12, 19, 34, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 28px 72px -12px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+/* Contained Scroll Strips (Zero visible scrollbar clutter) */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Safe-Area Helpers for Installed iOS/Android PWAs */
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/*
+ * iPhone / iOS-ONLY top bar & backdrop-filter fix (Chrome "Add to Home Screen" & Safari PWA).
+ * `@supports (-webkit-touch-callout: none)` targets iOS WebKit exclusively so Android and
+ * PC/Desktop keep the exact frosted header, height, and spacing untouched.
+ */
+@supports (-webkit-touch-callout: none) {
+  .liquid-canvas {
+    /* WebKit iOS has compositor artifacts with background-attachment: fixed */
+    background-attachment: scroll;
+  }
+
+  .app-top-header {
+    padding-top: env(safe-area-inset-top, 0px);
+    background: #f5fafb !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: 0 1px 0 rgba(15, 23, 42, 0.08);
+    transform: translateZ(0);
+    -webkit-transform: translateZ(0);
+  }
+
+  .dark .app-top-header {
+    background: #080e1a !important;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.09);
+  }
+}
+
+/* ============================================================================
+ * MSI LOCK Opening Animation (~2.5s choreography, GPU-composited)
+ * Always dark premium across Light & Dark entry screens; zero external assets.
+ * ============================================================================ */
+
+.msi-intro-overlay {
+  background-color: #000000;
+  opacity: 1;
+  transition: opacity 460ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity;
+}
+
+.msi-intro-overlay.msi-intro-exiting {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.msi-intro-backdrop {
+  background:
+    radial-gradient(circle at 50% 50%, rgba(4, 20, 46, 0.56) 0%, rgba(1, 7, 18, 0.28) 32%, #000000 54%);
+}
+
+.msi-intro-scan-glow {
+  width: min(76vw, 316px);
+  height: min(76vw, 316px);
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    rgba(0, 212, 255, 0.24) 0%,
+    rgba(0, 112, 255, 0.11) 46%,
+    rgba(0, 0, 0, 0) 70%
+  );
+  opacity: 0;
+  transform: scale(0.76);
+  animation: msiScanGlow 1.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.msi-intro-stage {
+  animation: msiStageExit 2.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.msi-intro-fp-layer,
+.msi-intro-svg {
+  animation: msiSvgHandOff 2.5s ease-out forwards;
+  will-change: opacity;
+}
+
+/* Bottom-to-top progressive reveal of the complete fingerprint pattern (zero rotation/spin) */
+.msi-intro-fp-reveal {
+  clip-path: inset(94% 0% 0% 0%);
+  -webkit-clip-path: inset(94% 0% 0% 0%);
+  animation: msiFingerprintBottomUp 860ms cubic-bezier(0.22, 0.88, 0.32, 1) 0ms forwards;
+  will-change: clip-path;
+}
+
+.msi-intro-rings-group {
+  filter: drop-shadow(0 0 6px rgba(0, 212, 255, 0.42));
+}
+
+.msi-intro-ring {
+  opacity: 1;
+}
+
+/* Rising electric spark/scan front energizing the fingerprint from bottom upward */
+.msi-intro-fp-spark-front {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 22%;
+  background: linear-gradient(
+    to bottom,
+    rgba(204, 252, 255, 0.92) 0%,
+    rgba(56, 232, 255, 0.56) 10%,
+    rgba(0, 152, 255, 0.18) 42%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  opacity: 0;
+  transform: translateY(460%);
+  animation: msiFingerprintSparkRise 880ms cubic-bezier(0.22, 0.88, 0.32, 1) 0ms forwards;
+  will-change: transform, opacity;
+}
+
+.msi-intro-fp-spark-dot {
+  position: absolute;
+  top: -3px;
+  width: 18px;
+  height: 7px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(103, 249, 255, 0.8) 42%,
+    rgba(0, 140, 255, 0) 76%
+  );
+  animation: msiSparkFlicker 220ms ease-in-out infinite alternate;
+}
+
+.msi-intro-fp-spark-dot-1 {
+  left: 24%;
+  animation-delay: 0ms;
+}
+
+.msi-intro-fp-spark-dot-2 {
+  left: 48%;
+  animation-delay: 75ms;
+}
+
+.msi-intro-fp-spark-dot-3 {
+  left: 70%;
+  animation-delay: 140ms;
+}
+
+.msi-intro-letter-m {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: msiSilverInLeft 280ms cubic-bezier(0.16, 1, 0.3, 1) 480ms forwards;
+  will-change: transform, opacity;
+}
+
+.msi-intro-letter-s {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: msiSilverInRight 280ms cubic-bezier(0.16, 1, 0.3, 1) 630ms forwards;
+  will-change: transform, opacity;
+}
+
+.msi-intro-key-i {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: msiKeyDrop 260ms cubic-bezier(0.2, 0.9, 0.25, 1.06) 920ms forwards;
+  will-change: transform, opacity;
+}
+
+.msi-intro-key-flash {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: msiElectricFlash 270ms ease-out 1090ms forwards;
+  will-change: transform, opacity;
+}
+
+.msi-intro-gold-l,
+.msi-intro-gold-o,
+.msi-intro-gold-c,
+.msi-intro-gold-k {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: msiGoldIn 210ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.msi-intro-gold-l { animation-delay: 1180ms; }
+.msi-intro-gold-o { animation-delay: 1245ms; }
+.msi-intro-gold-c { animation-delay: 1310ms; }
+.msi-intro-gold-k { animation-delay: 1375ms; }
+
+/* Seamless circular radial mask: eliminates all 4 black square corners ("ears") during cross-fade & final state */
+.msi-intro-logo-circular {
+  border-radius: 9999px;
+  box-shadow: none;
+  filter: none;
+  -webkit-mask-image: radial-gradient(
+    circle closest-side at 50% 50%,
+    #000000 0%,
+    #000000 92%,
+    rgba(0, 0, 0, 0.72) 96%,
+    rgba(0, 0, 0, 0) 99.5%
+  );
+  mask-image: radial-gradient(
+    circle closest-side at 50% 50%,
+    #000000 0%,
+    #000000 92%,
+    rgba(0, 0, 0, 0.72) 96%,
+    rgba(0, 0, 0, 0) 99.5%
+  );
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+}
+
+/* Exact stored MSI LOCK logo locks in cleanly at assembled moment */
+.msi-intro-exact-logo {
+  opacity: 0;
+  transform: scale(0.985);
+  animation: msiExactLogoLockIn 320ms cubic-bezier(0.22, 1, 0.36, 1) 1500ms forwards;
+  will-change: transform, opacity;
+}
+
+/* Single circular fingerprint pulse outward once logo is assembled */
+.msi-intro-pulse-wave {
+  width: min(72vw, 296px);
+  height: min(72vw, 296px);
+  border-radius: 9999px;
+  border: 1.5px solid rgba(56, 232, 255, 0.72);
+  box-shadow:
+    0 0 20px rgba(0, 212, 255, 0.48),
+    inset 0 0 14px rgba(0, 140, 255, 0.28);
+  opacity: 0;
+  transform: scale(0.88);
+  animation: msiFingerprintPulse 420ms cubic-bezier(0.16, 1, 0.3, 1) 1620ms forwards;
+  will-change: transform, opacity;
+}
+
+/* Soft radial ambient glow fade transition into the interface (no horizontal flash/beam) */
+.msi-intro-vault-bloom {
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(56, 224, 255, 0.16) 0%,
+    rgba(0, 118, 255, 0.08) 36%,
+    rgba(0, 0, 0, 0) 68%
+  );
+  opacity: 0;
+  transform: scale(0.82);
+  animation: msiVaultBloom 500ms cubic-bezier(0.22, 1, 0.36, 1) 1960ms forwards;
+  will-change: transform, opacity;
+}
+
+/* Entry card smooth rise after opening intro */
+.msi-entry-card-rise {
+  animation: msiEntryCardRise 440ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+@keyframes msiScanGlow {
+  0% {
+    opacity: 0;
+    transform: scale(0.76);
+  }
+  28% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  72% {
+    opacity: 0.42;
+    transform: scale(1.02);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes msiFingerprintBottomUp {
+  0% {
+    clip-path: inset(94% 0% 0% 0%);
+    -webkit-clip-path: inset(94% 0% 0% 0%);
+  }
+  100% {
+    clip-path: inset(0% 0% 0% 0%);
+    -webkit-clip-path: inset(0% 0% 0% 0%);
+  }
+}
+
+@keyframes msiFingerprintSparkRise {
+  0% {
+    opacity: 0;
+    transform: translateY(454%);
+  }
+  8% {
+    opacity: 0.95;
+  }
+  84% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-32%);
+  }
+}
+
+@keyframes msiSparkFlicker {
+  0% {
+    opacity: 0.55;
+    transform: scaleX(0.82);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1.18);
+  }
+}
+
+@keyframes msiSilverInLeft {
+  0% {
+    opacity: 0;
+    transform: translateX(-14px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes msiSilverInRight {
+  0% {
+    opacity: 0;
+    transform: translateX(14px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes msiKeyDrop {
+  0% {
+    opacity: 0;
+    transform: translateY(-42px) scale(0.94);
+  }
+  72% {
+    opacity: 1;
+    transform: translateY(3px) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes msiElectricFlash {
+  0% {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+  28% {
+    opacity: 0.85;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.42);
+  }
+}
+
+@keyframes msiGoldIn {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.9);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes msiExactLogoLockIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes msiSvgHandOff {
+  0%, 64% {
+    opacity: 1;
+  }
+  74%, 100% {
+    opacity: 0;
+  }
+}
+
+@keyframes msiFingerprintPulse {
+  0% {
+    opacity: 0;
+    transform: scale(0.88);
+  }
+  30% {
+    opacity: 0.78;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.26);
+  }
+}
+
+@keyframes msiVaultBloom {
+  0% {
+    opacity: 0;
+    transform: scale(0.82);
+  }
+  42% {
+    opacity: 0.55;
+    transform: scale(1.04);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.24);
+  }
+}
+
+@keyframes msiStageExit {
+  0%, 79% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes msiEntryCardRise {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Reduced-motion simple short logo opacity fade (zero rings/assembly/transform) */
+.msi-intro-overlay-reduced {
+  transition-property: opacity;
+  transition-duration: 240ms;
+  transition-timing-function: ease-out;
+}
+
+.msi-intro-reduced-logo {
+  animation: msiReducedFadeIn 220ms ease-out both;
+}
+
+@keyframes msiReducedFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-name: none !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Allow ONLY a calm, short opacity fade for the reduced-motion intro logo (no movement) */
+  .msi-intro-overlay-reduced {
+    transition-property: opacity !important;
+    transition-duration: 240ms !important;
+    transition-timing-function: ease-out !important;
+  }
+
+  .msi-intro-reduced-logo {
+    animation-name: msiReducedFadeIn !important;
+    animation-duration: 220ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  .glass-modal {
+    animation: none !important;
+  }
+
+  .glass-card-interactive:hover {
+    transform: none !important;
+  }
+}

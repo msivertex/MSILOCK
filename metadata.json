@@ -1,0 +1,6 @@
+{
+  "name": "MSI LOCK",
+  "description": "MSI LOCK — Your information, protected in your custody. Offline, local-first encrypted vault PWA with client-side AES-256-GCM encryption and bilingual EN/বাংলা interface.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

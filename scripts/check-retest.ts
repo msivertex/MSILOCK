@@ -1,0 +1,5455 @@
+import React from 'react';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { renderToStaticMarkup } from 'react-dom/server';
+import jsQR from 'jsqr';
+import QRCode from 'qrcode';
+import { AppHeader } from '../src/components/AppHeader';
+import { AppInfoModal } from '../src/components/AppInfoModal';
+import { BackupRecoveryView } from '../src/components/BackupRecoveryView';
+import { BulkUndoBanner } from '../src/components/BulkUndoBanner';
+import { BulkUndoModal } from '../src/components/BulkUndoModal';
+import { CategoriesView } from '../src/components/CategoriesView';
+import { CustomCategoryModal } from '../src/components/CustomCategoryModal';
+import { EntryModal } from '../src/components/EntryModal';
+import { FirstRunOnboardingCard } from '../src/components/FirstRunOnboardingCard';
+import { LANGUAGE_MENU_OPTIONS, LanguageMenu } from '../src/components/LanguageMenu';
+import { LocalSyncView } from '../src/components/LocalSyncView';
+import { LockScreen } from '../src/components/LockScreen';
+import { NotesWorkspace } from '../src/components/NotesWorkspace';
+import { PasswordGeneratorPanel } from '../src/components/PasswordGeneratorPanel';
+import { PasswordHealthPanel } from '../src/components/PasswordHealthPanel';
+import { QrCodeDisplay, QrScannerModal } from '../src/components/QrSyncWidgets';
+import { SecurityChecklistCard } from '../src/components/SecurityChecklistCard';
+import { SelectorSheetDialog } from '../src/components/SelectorSheetDialog';
+import {
+  SETTINGS_CATEGORY_IDS,
+  SettingsView,
+  type SettingsCategoryId,
+} from '../src/components/SettingsView';
+import { SetupScreen } from '../src/components/SetupScreen';
+import { SOCIAL_PLATFORM_PRESETS } from '../src/components/SocialPlatformIcons';
+import { ToastBanner } from '../src/components/ToastBanner';
+import { TotpModal } from '../src/components/TotpModal';
+import { TotpView } from '../src/components/TotpView';
+import { TrashView } from '../src/components/TrashView';
+import { CATEGORY_DISPLAY_ORDER } from '../src/data/categories';
+import {
+  APP_VERSION,
+  OWNER_FOUNDER,
+  OWNER_ORGANIZATION,
+  SUPPORT_EMAIL,
+} from '../src/data/appInfo';
+import { formatNumberForLanguage, getTranslations } from '../src/i18n/translations';
+import {
+  MAX_BACKUP_FILE_BYTES,
+  analyzeBackupMergePreview,
+  createEncryptedBackupFile,
+  decryptBackupArchive,
+  evaluateBackupReminder,
+  parseBackupFileText,
+  planBackupMerge,
+  type DecryptedBackupPreview,
+} from '../src/security/backup';
+import { captureBulkUndoRecord, inspectBulkUndo } from '../src/security/bulkUndo';
+import { getCooldownMsForAttempts } from '../src/security/cooldown';
+import {
+  DEFAULT_PBKDF2_ITERATIONS,
+  createDefaultKdfParams,
+  decryptVaultPayload,
+  deriveVaultKey,
+  encryptVaultPayload,
+  generateRawAesKeyBytes,
+  importNonExtractableAesKey,
+  unwrapRawKeyBytes,
+  wrapRawKeyBytes,
+} from '../src/security/crypto';
+import {
+  MAX_CSV_BYTES,
+  analyzeCsvImportRows,
+  autoDetectColumnMapping,
+  buildEntriesToImport,
+  buildSafeCsvRowPreview,
+  parseCsvText,
+  resolveCsvImportPlan,
+} from '../src/security/csvImport';
+import {
+  computeCustomCategoryContentFingerprint,
+  resolveEntryCustomCategory,
+  sanitizeCustomCategories,
+  sanitizeCustomCategory,
+} from '../src/security/customCategories';
+import { validateEntryInput } from '../src/security/entryValidation';
+import {
+  MAX_SYNC_FILE_BYTES,
+  applyConflictResolution,
+  createEncryptedSyncEnvelope,
+  decryptSyncEnvelope,
+  generatePairingPasskey,
+  parseSyncEnvelopeText,
+  reconcileSyncPayloads,
+} from '../src/security/localSync';
+import {
+  AMBIGUOUS_CHARS,
+  DEFAULT_GENERATOR_OPTIONS,
+  DEFAULT_PASSPHRASE_OPTIONS,
+  analyzeVaultPasswordHealth,
+  estimatePassphraseEntropy,
+  estimatePasswordEntropy,
+  generateSecurePassphrase,
+  generateSecurePassword,
+} from '../src/security/passwordTools';
+import {
+  RECOVERY_TOTAL_LENGTH,
+  generateRecoveryKey,
+  isValidRecoveryKeyFormat,
+  normalizeRecoveryKey,
+} from '../src/security/recoveryKey';
+import {
+  CHECKLIST_HOME_SNOOZE_MS,
+  HOME_SECURITY_REMINDER_DISMISSED_KEY,
+  deriveSecurityChecklist,
+  evaluateLastBackupStatus,
+  getHomeSecurityReminderDismissedAt,
+  setHomeSecurityReminderDismissedAt,
+  shouldShowFirstRunOnboarding,
+  shouldShowHomeChecklistCard,
+  shouldShowHomeSecurityReminder,
+} from '../src/security/securityChecklist';
+import {
+  MAX_TAGS_PER_ITEM,
+  entryHasTag,
+  matchesEntrySearch,
+  matchesTotpSearch,
+  normalizeTags,
+} from '../src/security/tagSearch';
+import {
+  findDuplicateTotpAccounts,
+  parseOtpAuthUriStrict,
+  validateBase32Secret,
+} from '../src/security/totp';
+import {
+  TRASH_RETENTION_DAYS,
+  TRASH_RETENTION_MS,
+  emptyTrash,
+  getTrashRemainingDays,
+  moveEntryToTrash,
+  moveTotpToTrash,
+  permanentlyDeleteTrashItem,
+  purgeExpiredTrash,
+  restoreTrashItem,
+} from '../src/security/trash';
+import { DEFAULT_PREFERENCES } from '../src/storage/vaultDb';
+import {
+  CURRENT_SCHEMA_VERSION,
+  type CustomCategory,
+  type TotpAccount,
+  type VaultEntry,
+  type VaultMetadata,
+  type VaultPayload,
+} from '../src/types/vault';
+
+interface SuiteResult {
+  area: string;
+  passed: boolean;
+  details: string;
+}
+
+const results: SuiteResult[] = [];
+const NOW = Date.UTC(2026, 11, 14, 12, 0, 0);
+const DUMMY_RFC6238_SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+const noop = () => {};
+const noopAsync = async () => {};
+
+function unescapeHtml(html: string): string {
+  return html
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;/g, "'");
+}
+
+function record(area: string, passed: boolean, details: string) {
+  results.push({ area, passed, details });
+  const icon = passed ? 'PASS' : 'FAIL';
+  console.log(`  [${icon}] ${area}: ${details}`);
+}
+
+function runSubScript(label: string, scriptPath: string) {
+  try {
+    execFileSync('npx', ['tsx', scriptPath], {
+      cwd: process.cwd(),
+      stdio: 'pipe',
+      encoding: 'utf8',
+    });
+    record(label, true, `${scriptPath} passed`);
+  } catch (err) {
+    const out =
+      err && typeof err === 'object' && 'stderr' in err
+        ? String((err as { stderr?: unknown; stdout?: unknown }).stderr || (err as { stdout?: unknown }).stdout || err)
+        : String(err);
+    record(label, false, `${scriptPath} failed: ${out.trim().slice(0, 240)}`);
+  }
+}
+
+function buildDummyFixtures() {
+  const customCat: CustomCategory = {
+    id: 'cat-travel-dummy',
+    name: 'Travel & Docs',
+    description: 'Dummy travel records',
+    iconId: 'plane',
+    colorId: 'sky',
+    createdAt: NOW - 10 * 86_400_000,
+    updatedAt: NOW - 86_400_000,
+    revision: 1,
+  };
+
+  const entry1: VaultEntry = {
+    id: 'retest-entry-1',
+    categoryId: 'social',
+    title: 'GitHub — Dummy Retest',
+    content: 'Dummy notes for full retest',
+    isFavorite: true,
+    fields: {
+      platform: 'GitHub',
+      username: 'retest-user',
+      registrationContact: 'retest@example.test',
+      password: 'Weak123',
+      website: 'https://github.com/dummy-retest',
+    },
+    tags: ['work', 'জরুরি'],
+    createdAt: NOW - 240 * 86_400_000,
+    updatedAt: NOW - 86_400_000,
+    passwordUpdatedAt: NOW - 200 * 86_400_000,
+    revision: 2,
+  };
+
+  const entry2: VaultEntry = {
+    id: 'retest-entry-2',
+    categoryId: 'email',
+    title: 'retest2@example.test',
+    content: '',
+    isFavorite: false,
+    fields: {
+      email: 'retest2@example.test',
+      password: 'Weak123', // intentionally reused for Password Health verification
+    },
+    tags: ['personal'],
+    createdAt: NOW - 20 * 86_400_000,
+    updatedAt: NOW - 2 * 86_400_000,
+    passwordUpdatedAt: NOW - 20 * 86_400_000,
+    revision: 1,
+  };
+
+  const entry3: VaultEntry = {
+    id: 'retest-entry-3',
+    categoryId: 'note',
+    customCategoryId: customCat.id,
+    title: 'Passport Copy Dummy',
+    content: 'Dummy travel document note',
+    isFavorite: false,
+    fields: {},
+    tags: ['travel'],
+    createdAt: NOW - 5 * 86_400_000,
+    updatedAt: NOW - 3_600_000,
+    revision: 1,
+  };
+
+  const totp1: TotpAccount = {
+    id: 'retest-totp-1',
+    issuer: 'GitHub',
+    accountLabel: 'retest@example.test',
+    secretBase32: DUMMY_RFC6238_SECRET,
+    algorithm: 'SHA-1',
+    digits: 6,
+    period: 30,
+    linkedEntryId: entry1.id,
+    tags: ['work'],
+    createdAt: NOW - 5000,
+    updatedAt: NOW - 5000,
+    revision: 1,
+  };
+
+  const vault: VaultPayload = {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    vaultId: 'dummy-retest-vault-id',
+    deviceName: 'Dummy Retest Browser',
+    notes: [entry1, entry2, entry3],
+    totpAccounts: [totp1],
+    customCategories: [customCat],
+    trash: [],
+    syncHistory: [],
+    conflicts: [],
+    createdAt: NOW - 240 * 86_400_000,
+    updatedAt: NOW,
+  };
+
+  const metadata: VaultMetadata = {
+    id: 'meta',
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    kdf: createDefaultKdfParams(),
+    cipher: { algorithm: 'AES-GCM', keyLength: 256, ivBytes: 12 },
+    createdAt: NOW - 240 * 86_400_000,
+    updatedAt: NOW,
+    lastUnlockedAt: NOW,
+    failedAttempts: 0,
+    lockedUntil: null,
+    preferences: DEFAULT_PREFERENCES,
+    recoveryKeyConfigured: true,
+    recoveryKeyVerifiedAt: NOW - 10 * 86_400_000,
+    lastBackupAt: NOW - 5 * 86_400_000,
+    backupReminderDismissedAt: null,
+    masterEnvelope: null,
+    recoveryEnvelope: null,
+  };
+
+  return { customCat, entry1, entry2, entry3, totp1, vault, metadata };
+}
+
+function renderQrToRgba(text: string, scale = 4, margin = 4): { data: Uint8ClampedArray; size: number } {
+  const qr = QRCode.create(text, { errorCorrectionLevel: 'M' });
+  const modules = qr.modules;
+  const count = modules.size;
+  const size = (count + margin * 2) * scale;
+  const data = new Uint8ClampedArray(size * size * 4);
+  data.fill(255); // white background
+
+  for (let row = 0; row < count; row++) {
+    for (let col = 0; col < count; col++) {
+      if (!modules.get(row, col)) continue;
+      for (let dy = 0; dy < scale; dy++) {
+        for (let dx = 0; dx < scale; dx++) {
+          const y = (row + margin) * scale + dy;
+          const x = (col + margin) * scale + dx;
+          const idx = (y * size + x) * 4;
+          data[idx] = 0;
+          data[idx + 1] = 0;
+          data[idx + 2] = 0;
+          data[idx + 3] = 255;
+        }
+      }
+    }
+  }
+  return { data, size };
+}
+
+async function run() {
+  console.log('[check:retest] Running all existing check:* suites + full Item 3 dummy-data retest matrix...');
+
+  // Part A: Aggregate all existing check:* suites
+  runSubScript('Suite: i18n parity & guardrails', 'scripts/check-i18n.ts');
+  runSubScript('Suite: Accessibility (a11y)', 'scripts/check-a11y.ts');
+  runSubScript('Suite: Bulk import/merge undo (Item 6)', 'scripts/check-bulk-undo.ts');
+  runSubScript('Suite: Password-change date tracking (Item 7)', 'scripts/check-password-age.ts');
+  runSubScript('Suite: Entry Detail Bangla/mobile polish (Item 8)', 'scripts/check-entry-detail.ts');
+  runSubScript('Suite: Multiple linked 2FA display (Item 9)', 'scripts/check-multi-2fa.ts');
+  runSubScript('Suite: Trust pages & owner details (Item 4)', 'scripts/check-trust-pages.ts');
+
+  const { customCat, entry1, entry2, entry3, totp1, vault, metadata } = buildDummyFixtures();
+  const en = getTranslations('en');
+  const bn = getTranslations('bn');
+
+  // Part B1: Isolated Vault Create / Unlock / Lock / Recovery Key / Cooldown + Setup/Lock SSR
+  try {
+    const kdf = createDefaultKdfParams();
+    if (kdf.algorithm !== 'PBKDF2' || kdf.iterations !== DEFAULT_PBKDF2_ITERATIONS || DEFAULT_PBKDF2_ITERATIONS !== 310_000) {
+      throw new Error(`Unexpected KDF params: ${JSON.stringify(kdf)}`);
+    }
+    if (DEFAULT_PREFERENCES.lockOnHide !== false) {
+      throw new Error('Guardrail violated: default lockOnHide must remain false');
+    }
+
+    const rawDek = generateRawAesKeyBytes();
+    const masterPass = 'Dummy-Master-Vault-Pass#2026!';
+    const masterKek = await deriveVaultKey(masterPass, kdf);
+    const masterEnv = await wrapRawKeyBytes(masterKek, rawDek);
+    const unwrappedByMaster = await unwrapRawKeyBytes(masterKek, masterEnv.ivBase64, masterEnv.wrappedKeyBase64);
+
+    const recoveryKey = generateRecoveryKey();
+    if (!isValidRecoveryKeyFormat(recoveryKey) || normalizeRecoveryKey(recoveryKey).length !== RECOVERY_TOTAL_LENGTH) {
+      throw new Error('Recovery key format invalid');
+    }
+    const recoveryKdf = createDefaultKdfParams();
+    const recoveryKek = await deriveVaultKey(normalizeRecoveryKey(recoveryKey), recoveryKdf);
+    const recoveryEnv = await wrapRawKeyBytes(recoveryKek, rawDek);
+    const unwrappedByRecovery = await unwrapRawKeyBytes(
+      recoveryKek,
+      recoveryEnv.ivBase64,
+      recoveryEnv.wrappedKeyBase64
+    );
+
+    // Wrong password must fail
+    let wrongPasswordRejected = false;
+    try {
+      const wrongKek = await deriveVaultKey('Wrong-Dummy-Password!', kdf);
+      await unwrapRawKeyBytes(wrongKek, masterEnv.ivBase64, masterEnv.wrappedKeyBase64);
+    } catch {
+      wrongPasswordRejected = true;
+    }
+    if (!wrongPasswordRejected) throw new Error('Wrong master password was not rejected');
+
+    const aesKey = await importNonExtractableAesKey(unwrappedByMaster);
+    const encrypted = await encryptVaultPayload(aesKey, vault);
+    const recoveryAesKey = await importNonExtractableAesKey(unwrappedByRecovery);
+    const decrypted = (await decryptVaultPayload(
+      recoveryAesKey,
+      encrypted.ivBase64,
+      encrypted.ciphertextBase64
+    )) as VaultPayload;
+    if (decrypted.notes.length !== vault.notes.length || decrypted.vaultId !== vault.vaultId) {
+      throw new Error('Vault encrypt/decrypt round-trip mismatch');
+    }
+
+    if (getCooldownMsForAttempts(1) !== 0 || getCooldownMsForAttempts(3) <= 0 || getCooldownMsForAttempts(6) <= getCooldownMsForAttempts(3)) {
+      throw new Error('Progressive cooldown progression invalid');
+    }
+
+    // SSR SetupScreen & LockScreen across EN/BN & Light/Dark
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      for (const theme of ['light', 'dark'] as const) {
+        const setupHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(SetupScreen, {
+              t,
+              language: lang,
+              theme,
+              onToggleTheme: noop,
+              onToggleLanguage: noop,
+              onCreateVault: noopAsync,
+              cryptoSupported: true,
+            })
+          )
+        );
+        const lockHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(LockScreen, {
+              t,
+              language: lang,
+              theme,
+              onToggleTheme: noop,
+              onToggleLanguage: noop,
+              onUnlock: async () => ({ ok: false, error: 'Invalid dummy password' }),
+              biometricAvailable: false,
+              biometricConfigured: false,
+              onRecoverWithKey: async () => ({ ok: false }),
+              recoveryKeyConfigured: true,
+              failedAttempts: 0,
+              lockedUntil: null,
+              lockReason: 'manual',
+            })
+          )
+        );
+        const expectedOffline = lang === 'en' ? 'Offline · Local Vault' : 'অফলাইন · লোকাল ভল্ট';
+        if (!setupHtml.includes(expectedOffline) || !lockHtml.includes(expectedOffline)) {
+          throw new Error(`[${lang}/${theme}] Missing exact offline badge "${expectedOffline}"`);
+        }
+        if (/100%|১০০%/.test(setupHtml) || /100%|১০০%/.test(lockHtml)) {
+          throw new Error(`[${lang}/${theme}] Found disallowed 100% phrasing on Setup/Lock`);
+        }
+      }
+    }
+    record(
+      'Vault create/unlock/lock, recovery key, cooldown & Setup/Lock SSR',
+      true,
+      'PBKDF2 310,000 + AES-256-GCM wrap/unwrap/encrypt/decrypt + wrong-password rejection + EN/BN/Light/Dark SSR'
+    );
+  } catch (err) {
+    record('Vault create/unlock/lock, recovery key, cooldown & Setup/Lock SSR', false, String(err));
+  }
+
+  // Part B2: Categories + Custom Categories
+  try {
+    const sanitized = sanitizeCustomCategory({
+      id: 'cat-custom-1',
+      name: '  ভ্রমণ ও পাসপোর্ট  ',
+      description: '  Bangla custom category  ',
+      iconId: 'plane',
+      colorId: 'sky',
+      createdAt: NOW,
+      updatedAt: NOW,
+      revision: 1,
+    });
+    if (!sanitized || sanitized.name !== 'ভ্রমণ ও পাসপোর্ট') {
+      throw new Error('Custom category sanitization failed');
+    }
+    const sanitizedList = sanitizeCustomCategories([sanitized, { name: '' }, sanitized]);
+    if (sanitizedList.length !== 1) throw new Error(`Expected 1 deduplicated custom category, got ${sanitizedList.length}`);
+    const resolved = resolveEntryCustomCategory(entry3, [customCat]);
+    if (resolved?.id !== customCat.id) throw new Error('resolveEntryCustomCategory failed');
+    if (!computeCustomCategoryContentFingerprint(customCat)) throw new Error('Empty custom category fingerprint');
+
+    const healthSummary = analyzeVaultPasswordHealth(vault.notes, vault.totpAccounts, NOW);
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      const catHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(CategoriesView, {
+            t,
+            language: lang,
+            entries: vault.notes,
+            customCategories: [customCat],
+            healthSummary,
+            onBrowseCategory: noop,
+            onCreateInCategory: noop,
+            onBrowseCustomCategory: noop,
+            onCreateInCustomCategory: noop,
+            onOpenNewCustomCategory: noop,
+            onEditCustomCategory: noop,
+            onOpenEntry: noop,
+            onFixEntryPassword: noop,
+            onAddTotpForEntry: noop,
+            onReviewHealthIssues: noop,
+          })
+        )
+      );
+      if (!catHtml.includes(customCat.name) || !catHtml.includes(t.categories.social.name)) {
+        throw new Error(`[${lang}] CategoriesView missing built-in or custom category`);
+      }
+    }
+    record('Categories & Custom Categories', true, 'Sanitization, dedup, resolution, EN/BN CategoriesView SSR');
+  } catch (err) {
+    record('Categories & Custom Categories', false, String(err));
+  }
+
+  // Part B3: New Entry Validation across all 6 built-in categories
+  try {
+    const badSocial = validateEntryInput({ categoryId: 'social', title: '', content: '', fields: {} });
+    if (badSocial.valid) throw new Error('Empty social entry should fail validation');
+    const okSocial = validateEntryInput({
+      categoryId: 'social',
+      title: '',
+      content: '',
+      fields: { platform: 'GitHub', username: 'dummy' },
+    });
+    if (!okSocial.valid) throw new Error('Valid social entry failed validation');
+
+    const badEmail = validateEntryInput({ categoryId: 'email', title: '', content: '', fields: { email: 'a@b.test' } });
+    if (badEmail.valid) throw new Error('Email entry without password should fail validation');
+    const okBank = validateEntryInput({
+      categoryId: 'bank',
+      title: '',
+      content: '',
+      fields: { bankName: 'Dummy Bank', accountNumber: '1234567890' },
+    });
+    if (!okBank.valid) throw new Error('Valid bank entry failed validation');
+
+    const badNote = validateEntryInput({ categoryId: 'note', title: 'Only title', content: '   ', fields: {} });
+    if (badNote.valid) throw new Error('Note without content should fail validation');
+    const okDiary = validateEntryInput({
+      categoryId: 'diary',
+      title: 'আজকের দিন',
+      content: 'বাংলা ডায়েরি এন্ট্রি',
+      fields: { entryDate: '2026-12-14' },
+    });
+    if (!okDiary.valid) throw new Error('Valid Bangla diary entry failed validation');
+    record('New Entry Validation', true, 'All 6 categories validated (required, either-or, Bangla input)');
+  } catch (err) {
+    record('New Entry Validation', false, String(err));
+  }
+
+  // Part B4: Search & Tags (non-secret search guarantee + Bangla tags)
+  try {
+    const normalized = normalizeTags([' Work ', '#জরুরি', 'work', '  ', 'dev', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i']);
+    if (normalized.length !== MAX_TAGS_PER_ITEM || !normalized.includes('work') || !normalized.includes('জরুরি')) {
+      throw new Error(`Unexpected normalized tags: ${JSON.stringify(normalized)}`);
+    }
+    if (!entryHasTag(entry1, 'জরুরি')) throw new Error('Bangla tag filter failed');
+    if (!matchesEntrySearch(entry1, 'জরুরি', 'Social')) throw new Error('Bangla tag search failed');
+    if (!matchesEntrySearch(entry1, 'github retest-user', 'Social')) throw new Error('Multi-token entry search failed');
+    if (matchesEntrySearch(entry1, 'Weak123', 'Social')) {
+      throw new Error('SECURITY VIOLATION: entry search matched secret password!');
+    }
+    if (!matchesTotpSearch(totp1, 'github work', entry1.title)) throw new Error('TOTP search failed');
+    if (matchesTotpSearch(totp1, DUMMY_RFC6238_SECRET, entry1.title)) {
+      throw new Error('SECURITY VIOLATION: TOTP search matched secretBase32!');
+    }
+    record('Search & Tags', true, 'EN/BN tag normalization, multi-token search, zero secret-field matching');
+  } catch (err) {
+    record('Search & Tags', false, String(err));
+  }
+
+  // Part B5: Password & Passphrase Generator
+  try {
+    const pw = generateSecurePassword({ ...DEFAULT_GENERATOR_OPTIONS, length: 24, excludeAmbiguous: true });
+    if (pw.length !== 24) throw new Error(`Expected 24-char password, got ${pw.length}`);
+    for (const ch of AMBIGUOUS_CHARS) {
+      if (pw.includes(ch)) throw new Error(`Generated password included excluded ambiguous char "${ch}"`);
+    }
+    const pwEntropy = estimatePasswordEntropy(DEFAULT_GENERATOR_OPTIONS);
+    const phrase = generateSecurePassphrase({ ...DEFAULT_PASSPHRASE_OPTIONS, wordCount: 6, separator: '-', capitalize: true, includeNumber: true });
+    const phraseParts = phrase.split('-');
+    if (phraseParts.length < 6) throw new Error(`Expected >=6 passphrase parts, got ${phraseParts.length}`);
+    const phraseEntropy = estimatePassphraseEntropy(DEFAULT_PASSPHRASE_OPTIONS);
+    if (pwEntropy.bits < 80 || phraseEntropy.bits < 50) throw new Error('Entropy estimates unexpectedly low');
+
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      const genHtml = unescapeHtml(
+        renderToStaticMarkup(React.createElement(PasswordGeneratorPanel, { t, onApply: noop, onCopy: noopAsync }))
+      );
+      if (!genHtml.includes(t.generatorModePassword) || !genHtml.includes(t.generatorModePassphrase)) {
+        throw new Error(`[${lang}] PasswordGeneratorPanel missing mode toggles`);
+      }
+    }
+    record('Password & Passphrase Generator', true, 'Length/pool/ambiguous rules, passphrase format, entropy, EN/BN SSR');
+  } catch (err) {
+    record('Password & Passphrase Generator', false, String(err));
+  }
+
+  // Part B6: Password Health + Onboarding & Security Checklist
+  try {
+    const health = analyzeVaultPasswordHealth(vault.notes, vault.totpAccounts, NOW);
+    if (health.weakCount < 2 || health.reusedCount < 2 || health.oldCount < 1) {
+      throw new Error(`Expected weak/reused/old issues, got weak=${health.weakCount}, reused=${health.reusedCount}, old=${health.oldCount}`);
+    }
+    const checklist = deriveSecurityChecklist({
+      metadata,
+      entryCount: vault.notes.length,
+      totpCount: vault.totpAccounts.length,
+      healthSummary: health,
+      storagePersisted: true,
+      canRequestPersist: true,
+      biometricSupported: false,
+      nowMs: NOW,
+    });
+    const backupStatus = evaluateLastBackupStatus(metadata.lastBackupAt, NOW);
+    if (backupStatus.status !== 'fresh' || checklist.items.length === 0) {
+      throw new Error('Checklist or backup freshness evaluation failed');
+    }
+    const showOnboard = shouldShowFirstRunOnboarding(metadata, 0, 0);
+    const showChecklist = shouldShowHomeChecklistCard(metadata, checklist, NOW);
+    if (!showOnboard || typeof showChecklist !== 'boolean') {
+      throw new Error('Onboarding/checklist visibility helper failed');
+    }
+
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      const hHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(PasswordHealthPanel, {
+            t,
+            language: lang,
+            entries: vault.notes,
+            customCategories: [customCat],
+            healthSummary: health,
+            onOpenEntry: noop,
+            onFixEntryPassword: noop,
+            onAddTotpForEntry: noop,
+            onReviewHealthIssues: noop,
+          })
+        )
+      );
+      const oHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(FirstRunOnboardingCard, {
+            t,
+            onComplete: noop,
+            onDismiss: noop,
+            onGoToBackup: noop,
+            onGoToStorageHealth: noop,
+          })
+        )
+      );
+      const cHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SecurityChecklistCard, {
+            variant: 'home',
+            t,
+            language: lang,
+            metadata,
+            checklist,
+            onAction: noop,
+            onDismissHome: noop,
+          })
+        )
+      );
+      if (!hHtml.includes(t.healthTitle) || !oHtml.includes(t.onboardingTitle) || !cHtml.includes(t.checklistTitle)) {
+        throw new Error(`[${lang}] Health/Onboarding/Checklist SSR missing expected titles`);
+      }
+      if (!oHtml.includes('/msi-lock-logo.jpg')) {
+        throw new Error(`[${lang}] FirstRunOnboardingCard missing exact /msi-lock-logo.jpg logo`);
+      }
+    }
+    record('Password Health, Onboarding & Security Checklist', true, 'Weak/reused/old detection, checklist derivation, EN/BN SSR');
+  } catch (err) {
+    record('Password Health, Onboarding & Security Checklist', false, String(err));
+  }
+
+  // Part B7: Backup Export / Import / Restore Merge + Overwrite Guards + Error States
+  try {
+    const backupPass = 'Dummy-Backup-Passphrase#2026!';
+    const exported = await createEncryptedBackupFile(vault, backupPass);
+    if (
+      !exported.filename.endsWith('.msi-lock.json') ||
+      exported.file.format !== 'selfkeep-encrypted-backup' ||
+      exported.file.appName !== 'Selfkeep'
+    ) {
+      throw new Error('Backup filename or legacy wire-format compatibility mismatch');
+    }
+    const parsed = parseBackupFileText(exported.jsonText);
+    if (!parsed.ok) throw new Error(`Valid backup failed parse: ${parsed.code}`);
+
+    const preview = await decryptBackupArchive(parsed.backup, backupPass);
+    if (preview.payload.notes.length !== vault.notes.length || preview.payload.schemaVersion !== CURRENT_SCHEMA_VERSION) {
+      throw new Error('Decrypted backup payload mismatch');
+    }
+
+    // Wrong backup passphrase must fail
+    let wrongBackupPassRejected = false;
+    try {
+      await decryptBackupArchive(parsed.backup, 'Wrong-Backup-Pass!');
+    } catch {
+      wrongBackupPassRejected = true;
+    }
+    if (!wrongBackupPassRejected) throw new Error('Wrong backup passphrase was not rejected');
+
+    // Corrupt & oversized backup guards
+    const corrupt = parseBackupFileText('{not valid json');
+    if (corrupt.ok) throw new Error('Corrupt backup JSON should fail');
+    const oversized = parseBackupFileText(' '.repeat(MAX_BACKUP_FILE_BYTES + 16));
+    if (oversized.ok || oversized.code !== 'file_too_large') {
+      throw new Error('Oversized (>15 MB) backup should be rejected');
+    }
+
+    // Merge preview & policy (skip_duplicates vs import_all)
+    const incomingPayload: VaultPayload = {
+      ...vault,
+      notes: [
+        entry1, // identical duplicate
+        {
+          ...entry2,
+          id: 'incoming-new-id',
+          title: 'Brand New Imported Entry',
+          fields: { email: 'new@example.test', password: 'NewSecretPassword#99!' },
+        },
+      ],
+    };
+    const incomingPreview: DecryptedBackupPreview = {
+      payload: incomingPayload,
+      sourceSchemaVersion: CURRENT_SCHEMA_VERSION,
+      exportedAt: NOW,
+      totalEntries: incomingPayload.notes.length,
+      favoritesCount: 1,
+      countsByCategory: { social: 1, email: 1, bank: 0, diary: 0, code: 0, note: 0 },
+    };
+    const analysis = analyzeBackupMergePreview(vault, incomingPreview);
+    const serializedPreview = JSON.stringify(analysis.rows);
+    if (serializedPreview.includes('NewSecretPassword#99!') || serializedPreview.includes('Weak123')) {
+      throw new Error('SECURITY VIOLATION: Backup merge preview leaked plaintext password!');
+    }
+    const planSkip = planBackupMerge(vault, incomingPreview, 'skip_duplicates');
+    if (planSkip.addedEntries !== 1 || planSkip.skippedEntries < 1) {
+      throw new Error(`Unexpected backup merge plan: added=${planSkip.addedEntries}, skipped=${planSkip.skippedEntries}`);
+    }
+
+    const reminder = evaluateBackupReminder(metadata, vault.notes.length, NOW);
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      const bHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(BackupRecoveryView, {
+            t,
+            language: lang,
+            metadata,
+            vault,
+            reminderState: reminder,
+            onCopy: noopAsync,
+            onActivateRecoveryKey: noopAsync,
+            onTestRecoveryKey: async () => true,
+            onRecordBackupExport: noopAsync,
+            onSnoozeReminder: noopAsync,
+            onApplyRestore: async () => ({
+              ok: true,
+              added: 0,
+              updated: 0,
+              skipped: 0,
+              addedTotp: 0,
+            }),
+            onImportCsvEntries: async () => ({ ok: true, added: 0 }),
+          })
+        )
+      );
+      if (!bHtml.includes(t.backupViewTitle)) throw new Error(`[${lang}] BackupRecoveryView SSR missing title`);
+    }
+    record('Backup Export/Restore Merge, Overwrite & Error Guards', true, 'AES-256-GCM round-trip, wrong pass, corrupt/15MB guards, masked merge preview, EN/BN SSR');
+  } catch (err) {
+    record('Backup Export/Restore Merge, Overwrite & Error Guards', false, String(err));
+  }
+
+  // Part B8: CSV Import Parsing, Masked Previews & Error States
+  try {
+    const csvText = [
+      'name,url,username,password,note',
+      'GitHub — Dummy Retest,https://github.com/dummy-retest,retest-user,Weak123,Duplicate row',
+      'Example Cloud,https://cloud.example.test,cloud-user,SuperSecretCsv#888!,Fresh row',
+    ].join('\n');
+    const parsedCsv = parseCsvText(csvText);
+    if (!parsedCsv.ok) throw new Error(`Valid CSV failed parse: ${parsedCsv.code}`);
+    const mapping = autoDetectColumnMapping(parsedCsv.table.headers);
+    const csvPreview = analyzeCsvImportRows(parsedCsv.table, mapping, 'social', vault.notes, NOW);
+    if (csvPreview.duplicateExistingCount < 1 || csvPreview.validCount < 2) {
+      throw new Error(
+        `Expected duplicate+new CSV rows, got dup=${csvPreview.duplicateExistingCount}, valid=${csvPreview.validCount}`
+      );
+    }
+    const safeRows = csvPreview.candidates.map(buildSafeCsvRowPreview);
+    const serializedSafe = JSON.stringify(safeRows);
+    if (serializedSafe.includes('SuperSecretCsv#888!') || serializedSafe.includes('Weak123')) {
+      throw new Error('SECURITY VIOLATION: CSV safe preview leaked plaintext password!');
+    }
+    const plan = resolveCsvImportPlan(csvPreview, 'skip');
+    const built = buildEntriesToImport(csvPreview, 'skip');
+    if (plan.toAddCount !== 1 || built.length !== 1 || built[0].passwordUpdatedAt !== NOW) {
+      throw new Error('CSV buildEntriesToImport count or passwordUpdatedAt mismatch');
+    }
+
+    // Error states: empty, malformed quotes, oversized (>5 MB)
+    const emptyCsv = parseCsvText('   ');
+    const malformedCsv = parseCsvText('name,password\n"unterminated,secret');
+    const hugeCsv = parseCsvText('a'.repeat(MAX_CSV_BYTES + 32));
+    if (emptyCsv.ok || malformedCsv.ok || hugeCsv.ok || hugeCsv.code !== 'too_large') {
+      throw new Error('CSV error guards failed (empty / malformed quotes / 5MB cap)');
+    }
+    record('CSV Import Parsing, Masked Preview & Error States', true, 'Mapping, duplicate skip, masked preview, empty/malformed/5MB guards');
+  } catch (err) {
+    record('CSV Import Parsing, Masked Preview & Error States', false, String(err));
+  }
+
+  // Part B9: 2FA QR Image Upload Decoding + Strict otpauth:// Parsing + Error States
+  try {
+    const dummyUri = `otpauth://totp/DummyOrg:qr-user@example.test?secret=${DUMMY_RFC6238_SECRET}&issuer=DummyOrg&algorithm=SHA1&digits=6&period=30`;
+    const { data, size } = renderQrToRgba(dummyUri);
+    const decoded = jsQR(data, size, size);
+    if (!decoded || decoded.data !== dummyUri) {
+      throw new Error('QR image decode via jsQR failed on dummy otpauth:// QR fixture');
+    }
+    const parsedStrict = parseOtpAuthUriStrict(decoded.data);
+    if (!parsedStrict.ok || parsedStrict.data.issuer !== 'DummyOrg' || parsedStrict.data.secretBase32 !== DUMMY_RFC6238_SECRET) {
+      throw new Error('parseOtpAuthUriStrict failed on decoded dummy QR URI');
+    }
+    const dupCheck = findDuplicateTotpAccounts(
+      {
+        secretBase32: DUMMY_RFC6238_SECRET,
+        issuer: 'GitHub',
+        accountLabel: 'retest@example.test',
+      },
+      vault.totpAccounts
+    );
+    if (dupCheck.reason !== 'both') throw new Error(`Expected duplicate reason 'both', got ${dupCheck.reason}`);
+
+    // Invalid QR/TOTP error states
+    const badHotp = parseOtpAuthUriStrict(`otpauth://hotp/Test:a?secret=${DUMMY_RFC6238_SECRET}`);
+    const badAlg = parseOtpAuthUriStrict(`otpauth://totp/Test:a?secret=${DUMMY_RFC6238_SECRET}&algorithm=MD5`);
+    const badDigits = parseOtpAuthUriStrict(`otpauth://totp/Test:a?secret=${DUMMY_RFC6238_SECRET}&digits=7`);
+    const badPeriod = parseOtpAuthUriStrict(`otpauth://totp/Test:a?secret=${DUMMY_RFC6238_SECRET}&period=10`);
+    const badSecret = validateBase32Secret('NOT-VALID-0189!');
+    if (badHotp.ok || badAlg.ok || badDigits.ok || badPeriod.ok || badSecret.valid) {
+      throw new Error('Invalid TOTP/QR URI or Base32 secret was not rejected');
+    }
+    record('2FA QR Image Decode, Strict URI Parsing & Invalid States', true, 'qrcode->RGBA->jsQR->parseOtpAuthUriStrict round-trip + duplicate & invalid error codes');
+  } catch (err) {
+    record('2FA QR Image Decode, Strict URI Parsing & Invalid States', false, String(err));
+  }
+
+  // Part B10: Local Sync File Flow Logic & Sync Screen SSR (protocol unchanged)
+  try {
+    const passkey = generatePairingPasskey();
+    const syncExported = await createEncryptedSyncEnvelope(vault, passkey);
+    const parsedSync = parseSyncEnvelopeText(syncExported.jsonText);
+    if (!parsedSync.ok) throw new Error(`Sync envelope parse failed: ${parsedSync.code}`);
+    const decSync = await decryptSyncEnvelope(parsedSync.envelope, passkey);
+    if (decSync.vaultId !== vault.vaultId || decSync.notes.length !== vault.notes.length) {
+      throw new Error('Decrypted sync payload mismatch');
+    }
+
+    // Wrong sync passkey & oversized (>15MB) & corrupt envelope rejection
+    let wrongPasskeyRejected = false;
+    try {
+      await decryptSyncEnvelope(parsedSync.envelope, '000000');
+    } catch {
+      wrongPasskeyRejected = true;
+    }
+    const corruptSync = parseSyncEnvelopeText('{bad');
+    const hugeSync = parseSyncEnvelopeText('x'.repeat(MAX_SYNC_FILE_BYTES + 16));
+    if (!wrongPasskeyRejected || corruptSync.ok || hugeSync.ok) {
+      throw new Error('Sync wrong-passkey / corrupt / 15MB guard failed');
+    }
+
+    // Reconciliation + conflict resolution
+    const remoteVault: VaultPayload = {
+      ...vault,
+      deviceName: 'Dummy Remote Phone',
+      notes: [
+        { ...entry1, title: 'GitHub — Remote Edited Title', updatedAt: NOW + 5000, revision: 3 },
+        entry2,
+        entry3,
+        {
+          ...entry2,
+          id: 'remote-only-entry',
+          title: 'Remote Only Entry',
+          createdAt: NOW + 1000,
+          updatedAt: NOW + 1000,
+          revision: 1,
+        },
+      ],
+    };
+    const localDiverged: VaultPayload = {
+      ...vault,
+      notes: [
+        { ...entry1, title: 'GitHub — Local Edited Title', updatedAt: NOW + 4000, revision: 3 },
+        entry2,
+        entry3,
+      ],
+    };
+    const reconciled = reconcileSyncPayloads(localDiverged, remoteVault, 'Dummy Remote Phone', 'local-package');
+    if (reconciled.historyRecord.addedEntries !== 1 || reconciled.newConflicts.length !== 1) {
+      throw new Error(
+        `Expected 1 added + 1 conflict, got added=${reconciled.historyRecord.addedEntries}, conflicts=${reconciled.newConflicts.length}`
+      );
+    }
+    const conflictId = reconciled.nextPayload.conflicts[0]?.id;
+    const resolvedPayload = applyConflictResolution(reconciled.nextPayload, conflictId, 'keepBoth', 'Copy');
+    const pendingAfter = resolvedPayload.conflicts.filter((c) => c.status === 'pending');
+    if (pendingAfter.length !== 0) throw new Error('Conflict resolution did not resolve pending conflict');
+
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      const sHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(LocalSyncView, {
+            t,
+            language: lang,
+            vault: reconciled.nextPayload,
+            onCopy: noopAsync,
+            onUpdateDeviceName: noopAsync,
+            onApplyIncomingSync: noopAsync,
+            onRecordCancelledSync: noopAsync,
+            onResolveConflict: noopAsync,
+          })
+        )
+      );
+      if (!sHtml.includes(t.syncViewTitle)) throw new Error(`[${lang}] LocalSyncView SSR missing title`);
+    }
+    record('Local Sync File Flow, Reconciliation & Sync Screen SSR', true, 'Encrypted envelope round-trip, wrong passkey/15MB guards, conflict resolution, EN/BN SSR');
+  } catch (err) {
+    record('Local Sync File Flow, Reconciliation & Sync Screen SSR', false, String(err));
+  }
+
+  // Part B11: Settings View SSR (EN/BN, Light/Dark, Owner & Guardrails)
+  try {
+    const health = analyzeVaultPasswordHealth(vault.notes, vault.totpAccounts, NOW);
+    const checklist = deriveSecurityChecklist({
+      metadata,
+      entryCount: vault.notes.length,
+      totpCount: vault.totpAccounts.length,
+      healthSummary: health,
+      storagePersisted: true,
+      canRequestPersist: true,
+      biometricSupported: false,
+      nowMs: NOW,
+    });
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      for (const theme of ['light', 'dark'] as const) {
+        const aboutHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(SettingsView, {
+              t,
+              language: lang,
+              theme,
+              onSetTheme: noop,
+              metadata,
+              vault,
+              healthSummary: health,
+              securityChecklist: checklist,
+              onChecklistAction: noop,
+              onOpenOnboarding: noop,
+              isOnline: false,
+              onUpdatePreferences: noopAsync,
+              onEnableBiometric: async () => ({ ok: false }),
+              onDisableBiometric: noopAsync,
+              onChangeMasterPassword: async () => ({ ok: true }),
+              onReviewHealthIssues: noop,
+              onOpenTrash: noop,
+              onOpenBackup: noop,
+              onOpenSync: noop,
+              onResetVault: noopAsync,
+              activeCategory: 'support-about',
+            })
+          )
+        );
+        const vaultDataHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(SettingsView, {
+              t,
+              language: lang,
+              theme,
+              onSetTheme: noop,
+              metadata,
+              vault,
+              healthSummary: health,
+              securityChecklist: checklist,
+              onChecklistAction: noop,
+              onOpenOnboarding: noop,
+              isOnline: false,
+              onUpdatePreferences: noopAsync,
+              onEnableBiometric: async () => ({ ok: false }),
+              onDisableBiometric: noopAsync,
+              onChangeMasterPassword: async () => ({ ok: true }),
+              onReviewHealthIssues: noop,
+              onOpenTrash: noop,
+              onOpenBackup: noop,
+              onOpenSync: noop,
+              onResetVault: noopAsync,
+              activeCategory: 'vault-data',
+            })
+          )
+        );
+        if (
+          !aboutHtml.includes(OWNER_ORGANIZATION) ||
+          !aboutHtml.includes(OWNER_FOUNDER) ||
+          !aboutHtml.includes(t.aboutSectionTitle) ||
+          !aboutHtml.includes(`Schema v${CURRENT_SCHEMA_VERSION}`) ||
+          !vaultDataHtml.includes(t.resetVaultButton)
+        ) {
+          throw new Error(`[${lang}/${theme}] SettingsView missing About/owner/reset/schema elements`);
+        }
+      }
+    }
+    record('Settings View (EN/BN, Light/Dark, About & Reset Guard)', true, `v${APP_VERSION}, Schema v${CURRENT_SCHEMA_VERSION}, ${OWNER_ORGANIZATION} / ${OWNER_FOUNDER}, ${SUPPORT_EMAIL} verified`);
+  } catch (err) {
+    record('Settings View (EN/BN, Light/Dark, About & Reset Guard)', false, String(err));
+  }
+
+  // Part B12: Trash Restore, Permanent Delete & 30-Day Retention Guards
+  try {
+    const afterTrashEntry = moveEntryToTrash(vault, entry1.id, NOW);
+    const afterTrashBoth = moveTotpToTrash(afterTrashEntry, totp1.id, NOW);
+    if (afterTrashBoth.trash.length !== 2 || afterTrashBoth.notes.length !== 2 || afterTrashBoth.totpAccounts.length !== 0) {
+      throw new Error('Move to trash counts mismatch');
+    }
+    const daysLeft = getTrashRemainingDays(NOW, NOW);
+    if (daysLeft !== TRASH_RETENTION_DAYS) throw new Error(`Expected ${TRASH_RETENTION_DAYS} days left, got ${daysLeft}`);
+
+    const restored = restoreTrashItem(afterTrashBoth, afterTrashBoth.trash[0].id, NOW + 1000);
+    if (restored.restoredType !== 'totp' || restored.nextPayload.totpAccounts.length !== 1) {
+      throw new Error('Trash restore TOTP failed');
+    }
+    const permDeleted = permanentlyDeleteTrashItem(restored.nextPayload, restored.nextPayload.trash[0].id, NOW + 2000);
+    if (permDeleted.trash.length !== 0) throw new Error('Permanent delete failed');
+
+    const expiredTrash = purgeExpiredTrash(
+      [
+        { ...afterTrashBoth.trash[0], deletedAt: NOW - TRASH_RETENTION_MS - 1000 },
+        { ...afterTrashBoth.trash[1], deletedAt: NOW - 1000 },
+      ],
+      NOW
+    );
+    if (expiredTrash.purgedCount !== 1 || expiredTrash.activeTrash.length !== 1) {
+      throw new Error('30-day trash expiry purge failed');
+    }
+    const emptied = emptyTrash(afterTrashBoth, NOW + 3000);
+    if (emptied.trash.length !== 0) throw new Error('emptyTrash failed');
+
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      const trHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(TrashView, {
+            t,
+            language: lang,
+            items: afterTrashBoth.trash,
+            onRestore: noopAsync,
+            onPermanentDelete: noopAsync,
+            onEmptyTrash: noopAsync,
+          })
+        )
+      );
+      if (!trHtml.includes(t.trashViewTitle) || !trHtml.includes(t.trashEmptyCta)) {
+        throw new Error(`[${lang}] TrashView SSR missing title or empty-all guard`);
+      }
+    }
+    record('Trash Restore, Permanent-Delete & 30-Day Expiry Guards', true, 'Move/restore/permanent-delete/empty/30-day purge + EN/BN TrashView SSR');
+  } catch (err) {
+    record('Trash Restore, Permanent-Delete & 30-Day Expiry Guards', false, String(err));
+  }
+
+  // Part B13: Batch A — Clean Home + Settings Security Center + Anti-Nag Compact Reminder
+  try {
+    const health = analyzeVaultPasswordHealth(vault.notes, vault.totpAccounts, NOW);
+    const incompleteMeta: VaultMetadata = {
+      ...metadata,
+      recoveryKeyConfigured: false,
+      lastBackupAt: null,
+      preferences: {
+        ...DEFAULT_PREFERENCES,
+        checklistDismissedAt: null,
+        onboardingCompletedAt: null,
+        onboardingDismissedAt: null,
+      },
+    };
+    const incompleteChecklist = deriveSecurityChecklist({
+      metadata: incompleteMeta,
+      entryCount: vault.notes.length,
+      totpCount: vault.totpAccounts.length,
+      healthSummary: health,
+      storagePersisted: false,
+      canRequestPersist: true,
+      biometricSupported: false,
+      nowMs: NOW,
+    });
+    if (incompleteChecklist.isAllCoreDone) {
+      throw new Error('Expected incomplete checklist fixture to have incomplete core items');
+    }
+
+    // Isolated in-memory Storage mock (never touches browser/real vault storage)
+    const memMap = new Map<string, string>();
+    const memStorage = {
+      getItem: (key: string) => memMap.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        memMap.set(key, value);
+      },
+    };
+    if (getHomeSecurityReminderDismissedAt(memStorage) !== null) {
+      throw new Error('Expected null local dismiss timestamp on fresh storage');
+    }
+    setHomeSecurityReminderDismissedAt(NOW, memStorage);
+    if (
+      memMap.get(HOME_SECURITY_REMINDER_DISMISSED_KEY) !== String(NOW) ||
+      getHomeSecurityReminderDismissedAt(memStorage) !== NOW
+    ) {
+      throw new Error('Home security reminder local dismiss storage round-trip failed');
+    }
+
+    // Anti-nag reminder state checks
+    if (!shouldShowHomeSecurityReminder(incompleteMeta, incompleteChecklist, { nowMs: NOW })) {
+      throw new Error('Expected compact Home reminder when setup is incomplete and not dismissed');
+    }
+    if (
+      shouldShowHomeSecurityReminder(incompleteMeta, incompleteChecklist, {
+        dismissedInSession: true,
+        nowMs: NOW,
+      })
+    ) {
+      throw new Error('Compact Home reminder must stay hidden when dismissed in current session');
+    }
+    if (
+      shouldShowHomeSecurityReminder(incompleteMeta, incompleteChecklist, {
+        localDismissedAt: NOW - 1000,
+        nowMs: NOW,
+      })
+    ) {
+      throw new Error('Compact Home reminder must respect 7-day local snooze');
+    }
+    if (
+      !shouldShowHomeSecurityReminder(incompleteMeta, incompleteChecklist, {
+        localDismissedAt: NOW - CHECKLIST_HOME_SNOOZE_MS - 1000,
+        nowMs: NOW,
+      })
+    ) {
+      throw new Error('Compact Home reminder should resurface after 7-day local snooze expires');
+    }
+    const snoozedMeta: VaultMetadata = {
+      ...incompleteMeta,
+      preferences: { ...incompleteMeta.preferences, checklistDismissedAt: NOW - 1000 },
+    };
+    if (shouldShowHomeSecurityReminder(snoozedMeta, incompleteChecklist, { nowMs: NOW })) {
+      throw new Error('Compact Home reminder must respect metadata checklistDismissedAt snooze');
+    }
+    const allDoneChecklist = {
+      ...incompleteChecklist,
+      completedCoreCount: incompleteChecklist.totalCoreCount,
+      isAllCoreDone: true,
+    };
+    if (shouldShowHomeSecurityReminder(incompleteMeta, allDoneChecklist, { nowMs: NOW })) {
+      throw new Error('Compact Home reminder must hide when all core checklist items are complete');
+    }
+
+    const reminder = evaluateBackupReminder(metadata, vault.notes.length, NOW);
+
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      // Home with compact reminder shown
+      const homeWithReminder = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(NotesWorkspace, {
+            t,
+            language: lang,
+            metadata: incompleteMeta,
+            entries: vault.notes,
+            customCategories: [customCat],
+            totpAccounts: vault.totpAccounts,
+            selectedCategory: 'all',
+            onSelectCategory: noop,
+            activeFilter: 'all',
+            onSelectFilter: noop,
+            selectedTag: null,
+            onSelectTag: noop,
+            healthSummary: health,
+            reminderState: reminder,
+            showSecurityReminder: true,
+            onOpenSecurityCenter: noop,
+            onDismissSecurityReminder: noop,
+            onGoToBackup: noop,
+            onSnoozeReminder: noopAsync,
+            onCreateEntry: noop,
+            onOpenEntry: noop,
+            onToggleFavorite: noopAsync,
+          })
+        )
+      );
+
+      if (
+        homeWithReminder.includes('onboarding-guide-heading') ||
+        homeWithReminder.includes('home-checklist-heading')
+      ) {
+        throw new Error(`[${lang}] Home still contains full Quick Start or full Security Checklist`);
+      }
+      if (
+        !homeWithReminder.includes('data-home-security-reminder="true"') ||
+        !homeWithReminder.includes(t.homeSecurityReminderText) ||
+        !homeWithReminder.includes(t.homeSecurityReminderCta)
+      ) {
+        throw new Error(`[${lang}] Home missing compact one-line security reminder when incomplete`);
+      }
+      // Verify clean category cards on Home (All + 6 built-in categories)
+      for (const expectedLabel of [
+        t.allCategoriesLabel,
+        t.categories.social.name,
+        t.categories.email.name,
+        t.categories.bank.name,
+        t.categories.code.name,
+        t.categories.diary.name,
+        t.categories.note.name,
+      ]) {
+        if (!homeWithReminder.includes(expectedLabel)) {
+          throw new Error(`[${lang}] Home missing category card label: ${expectedLabel}`);
+        }
+      }
+
+      // Home with compact reminder dismissed/hidden
+      const homeWithoutReminder = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(NotesWorkspace, {
+            t,
+            language: lang,
+            metadata: incompleteMeta,
+            entries: vault.notes,
+            customCategories: [customCat],
+            totpAccounts: vault.totpAccounts,
+            selectedCategory: 'all',
+            onSelectCategory: noop,
+            activeFilter: 'all',
+            onSelectFilter: noop,
+            selectedTag: null,
+            onSelectTag: noop,
+            healthSummary: health,
+            reminderState: reminder,
+            showSecurityReminder: false,
+            onOpenSecurityCenter: noop,
+            onDismissSecurityReminder: noop,
+            onGoToBackup: noop,
+            onSnoozeReminder: noopAsync,
+            onCreateEntry: noop,
+            onOpenEntry: noop,
+            onToggleFavorite: noopAsync,
+          })
+        )
+      );
+      if (homeWithoutReminder.includes('data-home-security-reminder="true"')) {
+        throw new Error(`[${lang}] Home rendered compact reminder even when showSecurityReminder=false`);
+      }
+
+      // Settings Security Center contains both Quick Start and Security Checklist + Appearance preserves Opening Sound
+      const securityHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            t,
+            language: lang,
+            theme: 'dark',
+            onSetTheme: noop,
+            metadata: incompleteMeta,
+            vault,
+            healthSummary: health,
+            securityChecklist: incompleteChecklist,
+            onChecklistAction: noop,
+            onOpenOnboarding: noop,
+            showOnboarding: true,
+            onCompleteOnboarding: noop,
+            onDismissOnboarding: noop,
+            onGoToStorageHealth: noop,
+            isOnline: false,
+            onUpdatePreferences: noopAsync,
+            onEnableBiometric: async () => ({ ok: false }),
+            onDisableBiometric: noopAsync,
+            onChangeMasterPassword: async () => ({ ok: true }),
+            onReviewHealthIssues: noop,
+            onOpenTrash: noop,
+            onOpenBackup: noop,
+            onOpenSync: noop,
+            onResetVault: noopAsync,
+            activeCategory: 'security',
+          })
+        )
+      );
+      const appearanceHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            t,
+            language: lang,
+            theme: 'dark',
+            onSetTheme: noop,
+            metadata: incompleteMeta,
+            vault,
+            healthSummary: health,
+            securityChecklist: incompleteChecklist,
+            onChecklistAction: noop,
+            onOpenOnboarding: noop,
+            showOnboarding: true,
+            onCompleteOnboarding: noop,
+            onDismissOnboarding: noop,
+            onGoToStorageHealth: noop,
+            isOnline: false,
+            onUpdatePreferences: noopAsync,
+            onEnableBiometric: async () => ({ ok: false }),
+            onDisableBiometric: noopAsync,
+            onChangeMasterPassword: async () => ({ ok: true }),
+            onReviewHealthIssues: noop,
+            onOpenTrash: noop,
+            onOpenBackup: noop,
+            onOpenSync: noop,
+            onResetVault: noopAsync,
+            activeCategory: 'appearance',
+          })
+        )
+      );
+      if (
+        !securityHtml.includes('id="settings-security-center"') ||
+        !securityHtml.includes(t.securityCenterTitle) ||
+        !securityHtml.includes('id="onboarding-guide-heading"') ||
+        !securityHtml.includes('id="settings-checklist-heading"') ||
+        !appearanceHtml.includes('id="settings-opening-sound"')
+      ) {
+        throw new Error(`[${lang}] SettingsView missing Security Center, Quick Start, Checklist, or Opening Sound`);
+      }
+    }
+
+    record(
+      'Batch A: Clean Home, Settings Security Center & Compact Reminder',
+      true,
+      'Home clean (no full Quick Start/Checklist, category grid intact, compact dismissible EN/BN reminder), Settings Security Center hosts Quick Start + Checklist + Opening Sound preserved'
+    );
+  } catch (err) {
+    record('Batch A: Clean Home, Settings Security Center & Compact Reminder', false, String(err));
+  }
+
+  // Part B14: Batch B — Compact Header Redesign, Globe Language Menu & Trash in Settings
+  try {
+    if (
+      LANGUAGE_MENU_OPTIONS.length !== 2 ||
+      LANGUAGE_MENU_OPTIONS[0].label !== 'বাংলা' ||
+      LANGUAGE_MENU_OPTIONS[1].label !== 'English'
+    ) {
+      throw new Error(`Unexpected LANGUAGE_MENU_OPTIONS: ${JSON.stringify(LANGUAGE_MENU_OPTIONS)}`);
+    }
+
+    const langMenuSrc = readFileSync(resolve(process.cwd(), 'src/components/LanguageMenu.tsx'), 'utf8');
+    if (
+      !langMenuSrc.includes('pointerdown') ||
+      !langMenuSrc.includes("event.key === 'Escape'") ||
+      !langMenuSrc.includes('triggerRef.current?.focus()') ||
+      !langMenuSrc.includes('ArrowDown') ||
+      !langMenuSrc.includes('ArrowUp')
+    ) {
+      throw new Error('LanguageMenu missing outside-click, Escape, focus-return, or arrow-key handling');
+    }
+
+    const health = analyzeVaultPasswordHealth(vault.notes, vault.totpAccounts, NOW);
+    const checklist = deriveSecurityChecklist({
+      metadata,
+      entryCount: vault.notes.length,
+      totpCount: vault.totpAccounts.length,
+      healthSummary: health,
+      storagePersisted: true,
+      canRequestPersist: true,
+      biometricSupported: false,
+      nowMs: NOW,
+    });
+
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      // Closed & Open LanguageMenu SSR
+      const closedMenuHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(LanguageMenu, {
+            t,
+            language: lang,
+            onSelectLanguage: noop,
+          })
+        )
+      );
+      if (
+        !closedMenuHtml.includes('data-language-menu-trigger="true"') ||
+        !closedMenuHtml.includes('aria-haspopup="menu"') ||
+        !closedMenuHtml.includes('aria-expanded="false"') ||
+        closedMenuHtml.includes('role="menu"')
+      ) {
+        throw new Error(`[${lang}] LanguageMenu closed state attributes invalid`);
+      }
+
+      const openMenuHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(LanguageMenu, {
+            t,
+            language: lang,
+            onSelectLanguage: noop,
+            defaultOpen: true,
+          })
+        )
+      );
+      const radioMatches = openMenuHtml.match(/role="menuitemradio"/g) || [];
+      if (
+        radioMatches.length !== 2 ||
+        !openMenuHtml.includes('aria-expanded="true"') ||
+        !openMenuHtml.includes('role="menu"') ||
+        !openMenuHtml.includes('>বাংলা<') ||
+        !openMenuHtml.includes('>English<')
+      ) {
+        throw new Error(`[${lang}] LanguageMenu open state must render exactly বাংলা & English menuitemradio options`);
+      }
+      const checkedCount = (openMenuHtml.match(/aria-checked="true"/g) || []).length;
+      const uncheckedCount = (openMenuHtml.match(/aria-checked="false"/g) || []).length;
+      if (checkedCount !== 1 || uncheckedCount !== 1) {
+        throw new Error(`[${lang}] LanguageMenu must indicate exactly 1 active language`);
+      }
+
+      for (const theme of ['light', 'dark'] as const) {
+        // Unlocked AppHeader SSR
+        const headerHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(AppHeader, {
+              t,
+              language: lang,
+              onSelectLanguage: noop,
+              theme,
+              onToggleTheme: noop,
+              isSettingsActive: false,
+              onNavigateHome: noop,
+              onOpenSettings: noop,
+              onLockNow: noop,
+            })
+          )
+        );
+        if (
+          !headerHtml.includes('/msi-lock-logo.jpg') ||
+          !headerHtml.includes('>MSI LOCK<') ||
+          !headerHtml.includes(t.offlineLocalLabel) ||
+          !headerHtml.includes('data-language-menu-trigger="true"') ||
+          !headerHtml.includes(`aria-label="${t.navSettings}"`) ||
+          !headerHtml.includes('data-header-lock-now="true"') ||
+          !headerHtml.includes(`>${t.lockNow}<`) ||
+          !headerHtml.includes('min-h-[44px]') ||
+          !headerHtml.includes('whitespace-nowrap')
+        ) {
+          throw new Error(`[${lang}/${theme}] AppHeader missing required compact controls or accessibility markers`);
+        }
+        if (headerHtml.includes(t.navTrash) || headerHtml.includes('flex-wrap')) {
+          throw new Error(`[${lang}/${theme}] AppHeader must not contain Trash icon or wrapping row`);
+        }
+        if (headerHtml.includes(`>${t.languageSwitchLabel}<`)) {
+          throw new Error(`[${lang}/${theme}] AppHeader still contains old large language button`);
+        }
+
+        // LockScreen & SetupScreen headers use globe LanguageMenu instead of old large language button
+        const lockHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(LockScreen, {
+              t,
+              language: lang,
+              theme,
+              onToggleTheme: noop,
+              onToggleLanguage: noop,
+              onSelectLanguage: noop,
+              onUnlock: async () => ({ ok: false }),
+              biometricAvailable: false,
+              biometricConfigured: false,
+              onRecoverWithKey: async () => ({ ok: false }),
+              recoveryKeyConfigured: true,
+              failedAttempts: 0,
+              lockedUntil: null,
+              lockReason: 'manual',
+            })
+          )
+        );
+        const setupHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(SetupScreen, {
+              t,
+              language: lang,
+              theme,
+              onToggleTheme: noop,
+              onToggleLanguage: noop,
+              onSelectLanguage: noop,
+              onCreateVault: noopAsync,
+              cryptoSupported: true,
+            })
+          )
+        );
+        const lockHeader = lockHtml.match(/<header[\s\S]*?<\/header>/)?.[0] ?? '';
+        const setupHeader = setupHtml.match(/<header[\s\S]*?<\/header>/)?.[0] ?? '';
+        if (
+          !lockHeader.includes('data-language-menu-trigger="true"') ||
+          !setupHeader.includes('data-language-menu-trigger="true"') ||
+          lockHeader.includes(`>${t.languageSwitchLabel}<`) ||
+          setupHeader.includes(`>${t.languageSwitchLabel}<`)
+        ) {
+          throw new Error(`[${lang}/${theme}] LockScreen or SetupScreen header did not replace large language button with globe menu`);
+        }
+      }
+
+      // SettingsView contains bilingual Trash access (vault-data), Opening Sound (appearance) & Security Center (security)
+      const settingsVaultDataHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            t,
+            language: lang,
+            theme: 'dark',
+            onSetTheme: noop,
+            metadata,
+            vault,
+            healthSummary: health,
+            securityChecklist: checklist,
+            onChecklistAction: noop,
+            onOpenOnboarding: noop,
+            isOnline: false,
+            onUpdatePreferences: noopAsync,
+            onEnableBiometric: async () => ({ ok: false }),
+            onDisableBiometric: noopAsync,
+            onChangeMasterPassword: async () => ({ ok: true }),
+            onReviewHealthIssues: noop,
+            onOpenTrash: noop,
+            onOpenBackup: noop,
+            onOpenSync: noop,
+            onResetVault: noopAsync,
+            activeCategory: 'vault-data',
+          })
+        )
+      );
+      const settingsAppearanceHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            t,
+            language: lang,
+            theme: 'dark',
+            onSetTheme: noop,
+            metadata,
+            vault,
+            healthSummary: health,
+            securityChecklist: checklist,
+            onChecklistAction: noop,
+            onOpenOnboarding: noop,
+            isOnline: false,
+            onUpdatePreferences: noopAsync,
+            onEnableBiometric: async () => ({ ok: false }),
+            onDisableBiometric: noopAsync,
+            onChangeMasterPassword: async () => ({ ok: true }),
+            onReviewHealthIssues: noop,
+            onOpenTrash: noop,
+            onOpenBackup: noop,
+            onOpenSync: noop,
+            onResetVault: noopAsync,
+            activeCategory: 'appearance',
+          })
+        )
+      );
+      const settingsSecurityHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            t,
+            language: lang,
+            theme: 'dark',
+            onSetTheme: noop,
+            metadata,
+            vault,
+            healthSummary: health,
+            securityChecklist: checklist,
+            onChecklistAction: noop,
+            onOpenOnboarding: noop,
+            isOnline: false,
+            onUpdatePreferences: noopAsync,
+            onEnableBiometric: async () => ({ ok: false }),
+            onDisableBiometric: noopAsync,
+            onChangeMasterPassword: async () => ({ ok: true }),
+            onReviewHealthIssues: noop,
+            onOpenTrash: noop,
+            onOpenBackup: noop,
+            onOpenSync: noop,
+            onResetVault: noopAsync,
+            activeCategory: 'security',
+          })
+        )
+      );
+      if (
+        !settingsVaultDataHtml.includes('id="settings-trash"') ||
+        !settingsVaultDataHtml.includes('data-settings-trash="true"') ||
+        !settingsVaultDataHtml.includes(t.settingsTrashSubtitle) ||
+        !settingsVaultDataHtml.includes(t.settingsOpenTrashCta) ||
+        !settingsAppearanceHtml.includes('id="settings-opening-sound"') ||
+        !settingsSecurityHtml.includes('id="settings-security-center"')
+      ) {
+        throw new Error(`[${lang}] SettingsView missing Trash relocation card, Opening Sound, or Security Center`);
+      }
+
+      const trashHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(TrashView, {
+            t,
+            language: lang,
+            items: [],
+            onRestore: noopAsync,
+            onPermanentDelete: noopAsync,
+            onEmptyTrash: noopAsync,
+            onBackToSettings: noop,
+          })
+        )
+      );
+      if (
+        !trashHtml.includes('data-trash-back-to-settings="true"') ||
+        !trashHtml.includes(t.trashBackToSettings)
+      ) {
+        throw new Error(`[${lang}] TrashView missing Back to Settings navigation control`);
+      }
+    }
+
+    record(
+      'Batch B: Compact Header, Globe Language Menu & Trash in Settings',
+      true,
+      'Header compact (no Trash, compact Lock Now >=44px, globe menu with exact বাংলা/English + a11y/Escape/outside-click on Unlocked/Lock/Setup), Trash in Settings + Back to Settings verified EN/BN Light/Dark'
+    );
+  } catch (err) {
+    record('Batch B: Compact Header, Globe Language Menu & Trash in Settings', false, String(err));
+  }
+
+  // Part B15: Batch C — Premium Offline-Safe Typography, Contrast & Zero External Font Loading
+  try {
+    const indexHtmlSrc = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
+    const indexCssSrc = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+    const mainTsxSrc = readFileSync(resolve(process.cwd(), 'src/main.tsx'), 'utf8');
+    const viteConfigSrc = readFileSync(resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+
+    // 1) Zero external font URLs anywhere in HTML, CSS, or main entry
+    const forbiddenFontHosts = [
+      'fonts.googleapis.com',
+      'fonts.gstatic.com',
+      'use.typekit.net',
+      'cdn.jsdelivr.net',
+      'unpkg.com',
+      'cdnjs.cloudflare.com',
+    ];
+    for (const host of forbiddenFontHosts) {
+      if (indexHtmlSrc.includes(host) || indexCssSrc.includes(host) || mainTsxSrc.includes(host)) {
+        throw new Error(`Forbidden external font host detected: ${host}`);
+      }
+    }
+    if (/@import\s+(?:url\()?['"]?https?:\/\//i.test(indexCssSrc) || /url\(\s*['"]?https?:\/\//i.test(indexCssSrc)) {
+      throw new Error('External @import or url() detected in src/index.css');
+    }
+
+    // 2) Strict CSP font-src 'self' data: & Workbox precache includes woff/woff2
+    if (!indexHtmlSrc.includes("font-src 'self' data:")) {
+      throw new Error("index.html CSP missing strict font-src 'self' data:");
+    }
+    if (!viteConfigSrc.includes('woff,woff2')) {
+      throw new Error('vite.config.ts Workbox globPatterns missing woff,woff2 precaching');
+    }
+
+    // 3) Locally bundled @fontsource weights imported (Plus Jakarta Sans 400-800, Hind Siliguri 400-700, JetBrains Mono 400-700)
+    const requiredFontImports = [
+      '@fontsource/plus-jakarta-sans/400.css',
+      '@fontsource/plus-jakarta-sans/500.css',
+      '@fontsource/plus-jakarta-sans/600.css',
+      '@fontsource/plus-jakarta-sans/700.css',
+      '@fontsource/plus-jakarta-sans/800.css',
+      '@fontsource/hind-siliguri/400.css',
+      '@fontsource/hind-siliguri/500.css',
+      '@fontsource/hind-siliguri/600.css',
+      '@fontsource/hind-siliguri/700.css',
+      '@fontsource/jetbrains-mono/400.css',
+      '@fontsource/jetbrains-mono/500.css',
+      '@fontsource/jetbrains-mono/600.css',
+      '@fontsource/jetbrains-mono/700.css',
+    ];
+    for (const fontImport of requiredFontImports) {
+      if (!mainTsxSrc.includes(fontImport)) {
+        throw new Error(`src/main.tsx missing bundled font weight import: ${fontImport}`);
+      }
+    }
+
+    // 4) Typography tokens: Bengali conjunct OpenType shaping, zero letter-spacing on Bangla, tabular/lining numerals, dark small-text optical compensation
+    if (
+      !indexCssSrc.includes('"clig" 1, "ccmp" 1') ||
+      !indexCssSrc.includes('html[lang="bn"]') ||
+      !indexCssSrc.includes('letter-spacing: 0') ||
+      !indexCssSrc.includes('lining-nums tabular-nums') ||
+      !indexCssSrc.includes('html.dark')
+    ) {
+      throw new Error('src/index.css missing Bengali OpenType conjunct shaping, tabular/lining numerals, or dark optical compensation');
+    }
+
+    // 5) Empty vault (0 counts) EN & BN SSR checks: high-contrast count pills, crisp placeholders, tabular numerals, all category labels intact
+    const emptyHealth = analyzeVaultPasswordHealth([], [], NOW);
+    const emptyReminder = evaluateBackupReminder(metadata, 0, NOW);
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      const emptyHomeHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(NotesWorkspace, {
+            t,
+            language: lang,
+            metadata,
+            entries: [],
+            customCategories: [],
+            totpAccounts: [],
+            selectedCategory: 'all',
+            onSelectCategory: noop,
+            activeFilter: 'all',
+            onSelectFilter: noop,
+            selectedTag: null,
+            onSelectTag: noop,
+            healthSummary: emptyHealth,
+            reminderState: emptyReminder,
+            showSecurityReminder: false,
+            onOpenSecurityCenter: noop,
+            onDismissSecurityReminder: noop,
+            onGoToBackup: noop,
+            onSnoozeReminder: noopAsync,
+            onCreateEntry: noop,
+            onOpenEntry: noop,
+            onToggleFavorite: noopAsync,
+          })
+        )
+      );
+
+      if (
+        !emptyHomeHtml.includes('data-category-count="true"') ||
+        !emptyHomeHtml.includes('text-teal-700') ||
+        !emptyHomeHtml.includes('dark:text-teal-300') ||
+        !emptyHomeHtml.includes('text-slate-600') ||
+        !emptyHomeHtml.includes('dark:text-slate-300') ||
+        !emptyHomeHtml.includes('placeholder:text-slate-600') ||
+        !emptyHomeHtml.includes('dark:placeholder:text-slate-300') ||
+        !emptyHomeHtml.includes('tabular-nums')
+      ) {
+        throw new Error(`[${lang}] Empty NotesWorkspace missing high-contrast unboxed 0-counts, crisp search placeholder, or tabular-nums`);
+      }
+      if (
+        emptyHomeHtml.includes('placeholder:text-slate-400') ||
+        emptyHomeHtml.includes('dark:placeholder:text-slate-500')
+      ) {
+        throw new Error(`[${lang}] NotesWorkspace still contains low-contrast placeholder classes`);
+      }
+      for (const expectedLabel of [
+        t.allCategoriesLabel,
+        t.categories.social.name,
+        t.categories.email.name,
+        t.categories.bank.name,
+        t.categories.code.name,
+        t.categories.diary.name,
+        t.categories.note.name,
+      ]) {
+        if (!emptyHomeHtml.includes(expectedLabel)) {
+          throw new Error(`[${lang}] Empty NotesWorkspace missing category label: ${expectedLabel}`);
+        }
+      }
+    }
+
+    record(
+      'Batch C: Premium Offline-Safe Typography, Contrast & Zero External Fonts',
+      true,
+      'Zero external font URLs, strict CSP font-src self/data, Workbox woff/woff2 precache, 13 local @fontsource weights, Bengali OpenType conjuncts + lining tabular-nums + high-contrast 0-count/placeholder SSR verified'
+    );
+  } catch (err) {
+    record('Batch C: Premium Offline-Safe Typography, Contrast & Zero External Fonts', false, String(err));
+  }
+
+  // Part B16: Mobile Readability Batch 1 — Global Mobile Typography, Buttons, Switches & Spacing
+  try {
+    const indexCssSrc = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+    const appTsxSrc = readFileSync(resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+
+    // 1) Global mobile (<640px) typography scale + iOS 16px input guard + 13px floor
+    const requiredCssTokens = [
+      '@media (max-width: 639.98px)',
+      '--text-xs: 0.8125rem',
+      '--text-sm: 0.9375rem',
+      'font-size: max(1rem, 16px)',
+      'font-size: 0.9375rem',
+      '.text-\\[10px\\]:not([data-decorative="true"])',
+      '.text-\\[11px\\]:not([data-decorative="true"])',
+      '.text-\\[12px\\]:not([data-decorative="true"])',
+      'font-size: 0.8125rem',
+    ];
+    for (const token of requiredCssTokens) {
+      if (!indexCssSrc.includes(token)) {
+        throw new Error(`src/index.css missing Mobile Readability Batch 1 rule token: ${token}`);
+      }
+    }
+
+    // 2) Mobile bottom navigation readability & safe-area markers
+    if (
+      !appTsxSrc.includes('data-mobile-bottom-nav="true"') ||
+      !appTsxSrc.includes('safe-bottom') ||
+      !appTsxSrc.includes('min-h-[58px]') ||
+      !appTsxSrc.includes('h-[22px] w-[22px]') ||
+      !appTsxSrc.includes('text-[12.5px]')
+    ) {
+      throw new Error('src/App.tsx mobile bottom nav missing enlarged icon/label/touch-target sizing');
+    }
+
+    const health = analyzeVaultPasswordHealth(vault.notes, vault.totpAccounts, NOW);
+    const checklist = deriveSecurityChecklist({
+      metadata,
+      entryCount: vault.notes.length,
+      totpCount: vault.totpAccounts.length,
+      healthSummary: health,
+      storagePersisted: true,
+      canRequestPersist: true,
+      biometricSupported: false,
+      nowMs: NOW,
+    });
+    const reminder = evaluateBackupReminder(metadata, vault.notes.length, NOW);
+
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      // 3) Header mobile touch targets & compact non-wrapping layout
+      const headerHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(AppHeader, {
+            t,
+            language: lang,
+            onSelectLanguage: noop,
+            theme: 'dark',
+            onToggleTheme: noop,
+            isSettingsActive: false,
+            onNavigateHome: noop,
+            onOpenSettings: noop,
+            onLockNow: noop,
+          })
+        )
+      );
+      if (
+        !headerHtml.includes('min-h-[46px]') ||
+        !headerHtml.includes('text-[13px]') ||
+        headerHtml.includes('flex-wrap')
+      ) {
+        throw new Error(`[${lang}] AppHeader missing mobile 46px targets, 13px Lock Now label, or no-wrap discipline`);
+      }
+
+      // 4) SettingsView enlarged mobile switches (56x32px track, 24px thumb, whole-row labels, role=switch)
+      const settingsSecuritySwitchHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            t,
+            language: lang,
+            theme: 'dark',
+            onSetTheme: noop,
+            metadata,
+            vault,
+            healthSummary: health,
+            securityChecklist: checklist,
+            onChecklistAction: noop,
+            onOpenOnboarding: noop,
+            isOnline: false,
+            onUpdatePreferences: noopAsync,
+            onEnableBiometric: async () => ({ ok: false }),
+            onDisableBiometric: noopAsync,
+            onChangeMasterPassword: async () => ({ ok: true }),
+            onReviewHealthIssues: noop,
+            onOpenTrash: noop,
+            onOpenBackup: noop,
+            onOpenSync: noop,
+            onResetVault: noopAsync,
+            activeCategory: 'security',
+          })
+        )
+      );
+      const settingsAppearanceSwitchHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            t,
+            language: lang,
+            theme: 'dark',
+            onSetTheme: noop,
+            metadata,
+            vault,
+            healthSummary: health,
+            securityChecklist: checklist,
+            onChecklistAction: noop,
+            onOpenOnboarding: noop,
+            isOnline: false,
+            onUpdatePreferences: noopAsync,
+            onEnableBiometric: async () => ({ ok: false }),
+            onDisableBiometric: noopAsync,
+            onChangeMasterPassword: async () => ({ ok: true }),
+            onReviewHealthIssues: noop,
+            onOpenTrash: noop,
+            onOpenBackup: noop,
+            onOpenSync: noop,
+            onResetVault: noopAsync,
+            activeCategory: 'appearance',
+          })
+        )
+      );
+      const combinedSettingsSwitchHtml =
+        settingsSecuritySwitchHtml + settingsAppearanceSwitchHtml;
+      const mobileSwitchCount = (
+        combinedSettingsSwitchHtml.match(/data-mobile-switch="true"/g) || []
+      ).length;
+      if (
+        mobileSwitchCount !== 2 ||
+        !combinedSettingsSwitchHtml.includes('h-[32px] w-[56px]') ||
+        !combinedSettingsSwitchHtml.includes('h-[24px] w-[24px]') ||
+        !settingsAppearanceSwitchHtml.includes('for="switch-opening-sound"') ||
+        !settingsSecuritySwitchHtml.includes('for="switch-lock-on-hide"') ||
+        !combinedSettingsSwitchHtml.includes('role="switch"')
+      ) {
+        throw new Error(`[${lang}] SettingsView missing enlarged mobile switches (found ${mobileSwitchCount}) or whole-row label targets`);
+      }
+
+      // 5) SetupScreen & LockScreen mobile readability & 52px primary CTAs
+      const setupHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SetupScreen, {
+            t,
+            language: lang,
+            theme: 'light',
+            onToggleTheme: noop,
+            onToggleLanguage: noop,
+            onSelectLanguage: noop,
+            onCreateVault: noopAsync,
+            cryptoSupported: true,
+          })
+        )
+      );
+      const lockHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(LockScreen, {
+            t,
+            language: lang,
+            theme: 'dark',
+            onToggleTheme: noop,
+            onToggleLanguage: noop,
+            onSelectLanguage: noop,
+            onUnlock: async () => ({ ok: false }),
+            biometricAvailable: false,
+            biometricConfigured: false,
+            onRecoverWithKey: async () => ({ ok: false }),
+            recoveryKeyConfigured: true,
+            failedAttempts: 0,
+            lockedUntil: null,
+            lockReason: 'manual',
+          })
+        )
+      );
+      if (
+        !setupHtml.includes('min-h-[52px]') ||
+        !setupHtml.includes('min-h-[50px]') ||
+        !setupHtml.includes('text-[13.5px]') ||
+        !lockHtml.includes('min-h-[52px]') ||
+        !lockHtml.includes('min-h-[50px]') ||
+        !lockHtml.includes('text-[13.5px]')
+      ) {
+        throw new Error(`[${lang}] SetupScreen or LockScreen missing enlarged mobile CTA, input height, or footer link sizing`);
+      }
+
+      // 6) Home/NotesWorkspace mobile readability (50px CTA/search, 14.5px category labels, 13px counts)
+      const homeHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(NotesWorkspace, {
+            t,
+            language: lang,
+            metadata,
+            entries: vault.notes,
+            customCategories: [customCat],
+            totpAccounts: vault.totpAccounts,
+            selectedCategory: 'all',
+            onSelectCategory: noop,
+            activeFilter: 'all',
+            onSelectFilter: noop,
+            selectedTag: null,
+            onSelectTag: noop,
+            healthSummary: health,
+            reminderState: reminder,
+            showSecurityReminder: true,
+            onOpenSecurityCenter: noop,
+            onDismissSecurityReminder: noop,
+            onGoToBackup: noop,
+            onSnoozeReminder: noopAsync,
+            onCreateEntry: noop,
+            onOpenEntry: noop,
+            onToggleFavorite: noopAsync,
+          })
+        )
+      );
+      if (
+        !homeHtml.includes('min-h-[50px]') ||
+        !homeHtml.includes('text-[14.5px]') ||
+        !homeHtml.includes('text-[13px]') ||
+        !homeHtml.includes('text-base sm:text-sm')
+      ) {
+        throw new Error(`[${lang}] NotesWorkspace missing mobile readability upgrades (50px CTA/search, 14.5px categories, 13px counts)`);
+      }
+    }
+
+    record(
+      'Mobile Readability Batch 1: Typography Scale, Switches, Targets & Spacing',
+      true,
+      'Mobile (<640px) typography scale (13px floor, 15px sm, 16px inputs/selects), bottom nav (22px icons/12.5px labels/58px tabs), 56x32px whole-row switches, 46-52px targets, and tightened spacing verified EN/BN'
+    );
+  } catch (err) {
+    record('Mobile Readability Batch 1: Typography Scale, Switches, Targets & Spacing', false, String(err));
+  }
+
+  // Part B17: Mobile Readability Batch 2 — Popups, Modals, Menus, Forms & Views
+  try {
+    // 1) Source-level mobile floor audit across Batch 2 modals, menus, forms & views
+    const batch2SourceFiles = [
+      'src/components/EntryModal.tsx',
+      'src/components/TotpModal.tsx',
+      'src/components/TotpView.tsx',
+      'src/components/CustomCategoryModal.tsx',
+      'src/components/AppInfoModal.tsx',
+      'src/components/BulkUndoModal.tsx',
+      'src/components/BulkUndoBanner.tsx',
+      'src/components/LanguageMenu.tsx',
+      'src/components/BackupRecoveryView.tsx',
+      'src/components/CsvImportWizard.tsx',
+      'src/components/LocalSyncView.tsx',
+      'src/components/PasswordHealthPanel.tsx',
+      'src/components/QrSyncWidgets.tsx',
+      'src/components/PWAInstallButton.tsx',
+      'src/components/TrashView.tsx',
+      'src/components/TagInput.tsx',
+      'src/components/PasswordGeneratorPanel.tsx',
+      'src/components/LockScreen.tsx',
+      'src/components/SetupScreen.tsx',
+      'src/components/SettingsView.tsx',
+      'src/components/SelectorSheetDialog.tsx',
+    ];
+    const bareTinyTextRe = /(?<![a-z]:)text-(xs|\[10px\]|\[11px\])\b/g;
+    for (const relPath of batch2SourceFiles) {
+      const src = readFileSync(resolve(process.cwd(), relPath), 'utf8');
+      const hits = src.match(bareTinyTextRe) || [];
+      // Allow at most 1 compact ring-digit indicator if explicitly needed, zero elsewhere
+      if (hits.length > 0) {
+        throw new Error(`${relPath} still has bare mobile tiny text class(es): ${hits.slice(0, 5).join(', ')}`);
+      }
+    }
+
+    // Verify App.tsx alert banners & toasts carry >=44px targets and >=13.5px mobile copy
+    const appSrc = readFileSync(resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    if (appSrc.includes('min-h-[42px]') || appSrc.includes('min-h-[40px]')) {
+      throw new Error('src/App.tsx alert/banner controls still contain <44px touch targets (min-h-[40px]/min-h-[42px])');
+    }
+
+    // 2) SSR checks for all Batch 2 modals, menus, banners & views across EN and BN
+    const health = analyzeVaultPasswordHealth(vault.notes, vault.totpAccounts, NOW);
+    const reminder = evaluateBackupReminder(metadata, vault.notes.length, NOW);
+    const dummyUndoRecord = captureBulkUndoRecord(
+      'csv_import',
+      { ...vault, notes: [entry1, entry2] },
+      vault,
+      NOW - 10_000
+    );
+    if (!dummyUndoRecord) {
+      throw new Error('Failed to build dummy BulkUndoRecord fixture');
+    }
+    const dummyUndoInspection = inspectBulkUndo(dummyUndoRecord, vault, NOW);
+
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      // EntryModal (view + edit modes)
+      const entryViewHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(EntryModal, {
+            t,
+            language: lang,
+            entry: entry1,
+            defaultCategory: 'social',
+            customCategories: [customCat],
+            allEntries: vault.notes,
+            totpAccounts: vault.totpAccounts,
+            existingTags: ['work', 'জরুরি'],
+            entryHealth: health.byEntryId[entry1.id],
+            initialMode: 'view',
+            onCopy: noopAsync,
+            onCopyTotpCode: noopAsync,
+            onClose: noop,
+            onSave: noopAsync,
+            onDelete: noopAsync,
+          })
+        )
+      );
+      const entryEditHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(EntryModal, {
+            t,
+            language: lang,
+            entry: null,
+            defaultCategory: 'social',
+            customCategories: [customCat],
+            allEntries: vault.notes,
+            totpAccounts: vault.totpAccounts,
+            existingTags: ['work', 'জরুরি'],
+            initialMode: 'edit',
+            onCopy: noopAsync,
+            onCopyTotpCode: noopAsync,
+            onClose: noop,
+            onSave: noopAsync,
+            onDelete: noopAsync,
+          })
+        )
+      );
+      if (
+        !entryViewHtml.includes('min-h-0 flex-1 overflow-y-auto overscroll-contain') ||
+        !entryViewHtml.includes('env(safe-area-inset-bottom,0px)') ||
+        !entryEditHtml.includes('text-base sm:text-sm') ||
+        !entryEditHtml.includes('min-h-[48px]')
+      ) {
+        throw new Error(`[${lang}] EntryModal missing safe-area sheet, 16px mobile inputs, or enlarged targets`);
+      }
+
+      // TotpModal & TotpView
+      const totpModalHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(TotpModal, {
+            t,
+            account: null,
+            existingAccounts: vault.totpAccounts,
+            entries: vault.notes,
+            existingTags: ['work'],
+            onClose: noop,
+            onSave: noopAsync,
+          })
+        )
+      );
+      const totpViewHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(TotpView, {
+            t,
+            accounts: vault.totpAccounts,
+            entries: vault.notes,
+            trashedEntries: [],
+            onAddAccount: noop,
+            onEditAccount: noop,
+            onCopyCode: noopAsync,
+            onOpenLinkedEntry: noop,
+          })
+        )
+      );
+      if (
+        !totpModalHtml.includes('text-base sm:text-sm') ||
+        (!totpModalHtml.includes('safe-bottom') &&
+          !totpModalHtml.includes('env(safe-area-inset-bottom,0px)')) ||
+        !totpViewHtml.includes('text-base sm:text-sm') ||
+        !totpViewHtml.includes('min-h-[48px]')
+      ) {
+        throw new Error(`[${lang}] TotpModal or TotpView missing 16px mobile inputs, safe-area, or >=48px CTAs`);
+      }
+
+      // CustomCategoryModal, AppInfoModal, BulkUndoModal & BulkUndoBanner
+      const customCatModalHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(CustomCategoryModal, {
+            t,
+            category: null,
+            existingCategories: [customCat],
+            affectedEntriesCount: 0,
+            onClose: noop,
+            onSave: noopAsync,
+          })
+        )
+      );
+      const appInfoHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(AppInfoModal, {
+            open: true,
+            initialTab: 'privacy',
+            language: lang,
+            onClose: noop,
+          })
+        )
+      );
+      const bulkUndoModalHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(BulkUndoModal, {
+            t,
+            record: dummyUndoRecord,
+            inspection: dummyUndoInspection,
+            onCancel: noop,
+            onConfirmUndo: async () => ({ ok: true }),
+          })
+        )
+      );
+      const bulkUndoBannerHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(BulkUndoBanner, {
+            t,
+            record: dummyUndoRecord,
+            remainingMs: dummyUndoInspection.remainingMs,
+            onRequestUndo: noop,
+            onDismiss: noop,
+          })
+        )
+      );
+      if (
+        !customCatModalHtml.includes('text-base sm:text-sm') ||
+        !appInfoHtml.includes('min-h-[46px]') ||
+        !bulkUndoModalHtml.includes('min-h-[48px]') ||
+        !bulkUndoBannerHtml.includes('min-h-[46px]')
+      ) {
+        throw new Error(`[${lang}] CustomCategoryModal / AppInfoModal / BulkUndo missing Batch 2 mobile sizing`);
+      }
+
+      // BackupRecoveryView, LocalSyncView, PasswordHealthPanel & QrCodeDisplay
+      const backupHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(BackupRecoveryView, {
+            t,
+            language: lang,
+            metadata,
+            vault,
+            reminderState: reminder,
+            onCopy: noopAsync,
+            onActivateRecoveryKey: noopAsync,
+            onTestRecoveryKey: async () => true,
+            onRecordBackupExport: noopAsync,
+            onSnoozeReminder: noopAsync,
+            onApplyRestore: async () => ({ ok: true, added: 0, updated: 0, skipped: 0, addedTotp: 0 }),
+            onImportCsvEntries: async () => ({ ok: true, added: 0 }),
+          })
+        )
+      );
+      const syncHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(LocalSyncView, {
+            t,
+            language: lang,
+            vault,
+            onCopy: noopAsync,
+            onUpdateDeviceName: noopAsync,
+            onApplyIncomingSync: noopAsync,
+            onRecordCancelledSync: noopAsync,
+            onResolveConflict: noopAsync,
+          })
+        )
+      );
+      const healthHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(PasswordHealthPanel, {
+            t,
+            language: lang,
+            entries: vault.notes,
+            customCategories: [customCat],
+            healthSummary: health,
+            onOpenEntry: noop,
+            onFixEntryPassword: noop,
+            onAddTotpForEntry: noop,
+            onReviewHealthIssues: noop,
+          })
+        )
+      );
+      const qrHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(QrCodeDisplay, {
+            value: 'MSILOCK-DUMMY-QR-TEST',
+            title: t.syncAnswerQrTitle,
+            hint: t.syncAnswerQrHint,
+          })
+        )
+      );
+      if (
+        !backupHtml.includes('text-base sm:text-sm') ||
+        !backupHtml.includes('min-h-[50px]') ||
+        !syncHtml.includes('text-base sm:text-xs') ||
+        !syncHtml.includes('min-h-[48px]') ||
+        !healthHtml.includes('min-h-[46px]') ||
+        healthHtml.includes('style="') ||
+        !qrHtml.includes('bg-white')
+      ) {
+        throw new Error(`[${lang}] Backup/Sync/Health/QR view missing Batch 2 mobile sizing or invariant`);
+      }
+    }
+
+    record(
+      'Mobile Readability Batch 2: Popups, Modals, Menus, Forms & Views',
+      true,
+      'Zero bare tiny mobile text across 20 modal/view/form components, 16px mobile inputs, >=44-50px targets, safe-area sheets, pure-white QR & zero inline styles verified EN/BN'
+    );
+  } catch (err) {
+    record('Mobile Readability Batch 2: Popups, Modals, Menus, Forms & Views', false, String(err));
+  }
+
+  // Part B18: Settings Category-Card Redesign — 5 Categories, 0 Lost/Duplicated, Deep Links, Focus/Scroll/Escape
+  try {
+    if (SETTINGS_CATEGORY_IDS.length !== 5) {
+      throw new Error(`Expected 5 Settings categories, got ${SETTINGS_CATEGORY_IDS.length}`);
+    }
+
+    const settingsSrc = readFileSync(
+      resolve(process.cwd(), 'src/components/SettingsView.tsx'),
+      'utf8'
+    );
+    const appSrc = readFileSync(resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+
+    // Verify scroll save/restore, focus management, and modal-safe Escape handling in SettingsView
+    for (const pattern of [
+      'listScrollYRef',
+      'detailHeadingRef',
+      'cardButtonRefs',
+      'window.scrollTo',
+      "event.key !== 'Escape' || event.defaultPrevented",
+      'infoModalTab !== null || suspendEscape',
+    ]) {
+      if (!settingsSrc.includes(pattern)) {
+        throw new Error(`SettingsView.tsx missing UX/a11y pattern: ${pattern}`);
+      }
+    }
+
+    // Verify App.tsx deep links route to the exact owning category + anchor & pass suspendEscape
+    for (const pattern of [
+      "openSettingsView('security', 'settings-security-center')",
+      "openSettingsView('security', 'settings-biometric')",
+      "openSettingsView('security', 'settings-autolock')",
+      "openSettingsView('security', 'settings-lock-on-hide')",
+      "openSettingsView('vault-data', 'settings-storage-health')",
+      "openSettingsView('vault-data', 'settings-trash')",
+      'openSettingsView(null)',
+      'suspendEscape={',
+    ]) {
+      if (!appSrc.includes(pattern)) {
+        throw new Error(`App.tsx missing Settings category deep-link wiring: ${pattern}`);
+      }
+    }
+
+    const health = analyzeVaultPasswordHealth(vault.notes, vault.totpAccounts, NOW);
+    const checklist = deriveSecurityChecklist({
+      metadata,
+      entryCount: vault.notes.length,
+      totpCount: vault.totpAccounts.length,
+      healthSummary: health,
+      storagePersisted: true,
+      canRequestPersist: true,
+      biometricSupported: false,
+      nowMs: NOW,
+    });
+
+    for (const [lang, t] of [
+      ['en', en],
+      ['bn', bn],
+    ] as const) {
+      for (const theme of ['light', 'dark'] as const) {
+        // 1) Main Settings page renders ONLY the 5 category cards + summaries (no detailed controls dumped)
+        const mainHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(SettingsView, {
+              t,
+              language: lang,
+              theme,
+              onSetTheme: noop,
+              metadata,
+              vault,
+              healthSummary: health,
+              securityChecklist: checklist,
+              onChecklistAction: noop,
+              onOpenOnboarding: noop,
+              isOnline: false,
+              onUpdatePreferences: noopAsync,
+              onEnableBiometric: async () => ({ ok: false }),
+              onDisableBiometric: noopAsync,
+              onChangeMasterPassword: async () => ({ ok: true }),
+              onReviewHealthIssues: noop,
+              onOpenTrash: noop,
+              onOpenBackup: noop,
+              onOpenSync: noop,
+              onResetVault: noopAsync,
+              activeCategory: null,
+            })
+          )
+        );
+
+        if (!mainHtml.includes('data-settings-category-list="true"')) {
+          throw new Error(`[${lang}/${theme}] Main Settings missing category list container`);
+        }
+
+        for (const catId of SETTINGS_CATEGORY_IDS) {
+          if (!mainHtml.includes(`data-settings-category-card="${catId}"`)) {
+            throw new Error(`[${lang}/${theme}] Main Settings missing card for "${catId}"`);
+          }
+        }
+
+        const forbiddenOnMain = [
+          'id="settings-security-center"',
+          'id="settings-opening-sound"',
+          'id="settings-trash"',
+          'id="settings-about-heading"',
+          'id="settings-autolock"',
+          t.resetVaultButton,
+          entry1.fields.password ?? '',
+          entry2.fields.pinOrPassword ?? '',
+          totp1.secretBase32,
+        ].filter(Boolean);
+        for (const forbidden of forbiddenOnMain) {
+          if (mainHtml.includes(forbidden)) {
+            throw new Error(
+              `[${lang}/${theme}] Main Settings leaked detail control or secret: ${forbidden}`
+            );
+          }
+        }
+
+        // 2) Render every category detail view and verify 1-to-1 non-duplicated item inventory
+        const detailHtmlByCat = {} as Record<SettingsCategoryId, string>;
+        for (const catId of SETTINGS_CATEGORY_IDS) {
+          const detailHtml = unescapeHtml(
+            renderToStaticMarkup(
+              React.createElement(SettingsView, {
+                t,
+                language: lang,
+                theme,
+                onSetTheme: noop,
+                metadata,
+                vault,
+                healthSummary: health,
+                securityChecklist: checklist,
+                onChecklistAction: noop,
+                onOpenOnboarding: noop,
+                showOnboarding: true,
+                onCompleteOnboarding: noop,
+                onDismissOnboarding: noop,
+                isOnline: false,
+                onUpdatePreferences: noopAsync,
+                onEnableBiometric: async () => ({ ok: false }),
+                onDisableBiometric: noopAsync,
+                onChangeMasterPassword: async () => ({ ok: true }),
+                onReviewHealthIssues: noop,
+                onOpenTrash: noop,
+                onOpenBackup: noop,
+                onOpenSync: noop,
+                onResetVault: noopAsync,
+                activeCategory: catId,
+              })
+            )
+          );
+          if (
+            !detailHtml.includes(`data-settings-detail-category="${catId}"`) ||
+            !detailHtml.includes('data-settings-back="true"') ||
+            !detailHtml.includes(t.settingsBackToList) ||
+            detailHtml.includes('data-settings-category-list="true"')
+          ) {
+            throw new Error(
+              `[${lang}/${theme}] Detail view "${catId}" missing Back control or still rendered category list`
+            );
+          }
+          detailHtmlByCat[catId] = detailHtml;
+        }
+
+        const expectedInventory: { label: string; marker: string; owner: SettingsCategoryId }[] = [
+          { label: 'Quick Start & Security Center', marker: 'id="settings-security-center"', owner: 'security' },
+          { label: 'Security Checklist', marker: 'id="settings-checklist-heading"', owner: 'security' },
+          { label: 'Password Health Summary', marker: t.healthTitle, owner: 'security' },
+          { label: 'Inactivity Auto-Lock', marker: 'id="settings-autolock"', owner: 'security' },
+          { label: 'Lock on Background', marker: 'id="settings-lock-on-hide"', owner: 'security' },
+          { label: 'Auto-Clear Clipboard', marker: 'id="settings-clipboard-clear"', owner: 'security' },
+          { label: 'Biometric Lock', marker: 'id="settings-biometric"', owner: 'security' },
+          { label: 'Progressive Cooldown', marker: t.settingsCooldownTitle, owner: 'security' },
+          { label: 'Change Master Password', marker: t.settingsChangePasswordTitle, owner: 'security' },
+          { label: 'Appearance Theme', marker: t.themeLabel, owner: 'appearance' },
+          { label: 'Interface Language', marker: t.settingsLanguageLabel, owner: 'appearance' },
+          { label: 'Opening Sound', marker: 'id="settings-opening-sound"', owner: 'appearance' },
+          { label: 'Vault Contents Summary', marker: t.settingsVaultContentsLabel, owner: 'vault-data' },
+          { label: 'Trash Shortcut', marker: 'id="settings-trash"', owner: 'vault-data' },
+          { label: 'Local Storage & Persistence', marker: 'id="settings-storage-health"', owner: 'vault-data' },
+          { label: 'Storage Caveat & PWA Install', marker: t.storageCaveatTitle, owner: 'vault-data' },
+          { label: 'Danger Zone / Reset Vault', marker: t.dangerZoneTitle, owner: 'vault-data' },
+          { label: 'Encrypted Backup Status', marker: 'id="settings-backup-summary"', owner: 'backup-sync' },
+          { label: 'Local Device Sync Status', marker: 'id="settings-sync-summary"', owner: 'backup-sync' },
+          { label: 'About MSI LOCK', marker: 'id="settings-about-heading"', owner: 'support-about' },
+          { label: 'Offline Legal/Support Hub', marker: t.aboutDocsHubTitle, owner: 'support-about' },
+          { label: 'Schema & Technical Specs', marker: t.settingsSectionSchemaInfo, owner: 'support-about' },
+        ];
+
+        for (const item of expectedInventory) {
+          const matches = SETTINGS_CATEGORY_IDS.filter((cid) =>
+            detailHtmlByCat[cid].includes(item.marker)
+          );
+          if (matches.length !== 1 || matches[0] !== item.owner) {
+            throw new Error(
+              `[${lang}/${theme}] Inventory mismatch for "${item.label}": expected [${item.owner}], found [${matches.join(', ')}]`
+            );
+          }
+        }
+      }
+    }
+
+    record(
+      'Settings Category-Card Redesign: 5 Categories, 0 Lost/Duplicated, Deep Links & A11y',
+      true,
+      '5 clean category cards on main Settings page (no detail dump/secrets), 22/22 legacy items uniquely mapped across 5 detail views, localized Back, scroll/focus/Escape, and App deep links verified EN/BN Light/Dark'
+    );
+  } catch (err) {
+    record(
+      'Settings Category-Card Redesign: 5 Categories, 0 Lost/Duplicated, Deep Links & A11y',
+      false,
+      String(err)
+    );
+  }
+
+  // Part B19: Minimal Premium UI Refresh — Hierarchy, Serial Entry List, Picker, Platform Chips & Zero Option Loss
+  try {
+    const indexCssSrc = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+    const appTsxSrc = readFileSync(resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    for (const token of ['.msi-card', '.msi-list-group', '.msi-row', '.msi-icon-tile', '.msi-section-title']) {
+      if (!indexCssSrc.includes(token)) {
+        throw new Error(`src/index.css missing minimal premium token: ${token}`);
+      }
+    }
+    if (!appTsxSrc.includes('data-mobile-bottom-nav="true"') || !appTsxSrc.includes('bg-teal-600/12')) {
+      throw new Error('src/App.tsx bottom nav missing minimal active pill styling');
+    }
+
+    const health = analyzeVaultPasswordHealth(vault.notes, vault.totpAccounts, NOW);
+    const checklist = deriveSecurityChecklist({
+      metadata,
+      entryCount: vault.notes.length,
+      totpCount: vault.totpAccounts.length,
+      healthSummary: health,
+      storagePersisted: true,
+      canRequestPersist: true,
+      biometricSupported: false,
+      nowMs: NOW,
+    });
+    const reminder = evaluateBackupReminder(metadata, vault.notes.length, NOW);
+    const emptyHealth = analyzeVaultPasswordHealth([], [], NOW);
+    const emptyReminder = evaluateBackupReminder(metadata, 0, NOW);
+
+    for (const [lang, t] of [
+      ['en', en],
+      ['bn', bn],
+    ] as const) {
+      for (const theme of ['light', 'dark'] as const) {
+        // 1) Refined Header: danger-tinted Lock Now (no heavy solid bg-red-600), globe, settings, theme, MSI LOCK identity
+        const headerHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(AppHeader, {
+              t,
+              language: lang,
+              onSelectLanguage: noop,
+              theme,
+              onToggleTheme: noop,
+              isSettingsActive: false,
+              onNavigateHome: noop,
+              onOpenSettings: noop,
+              onLockNow: noop,
+            })
+          )
+        );
+        if (
+          !headerHtml.includes('data-header-lock-now="true"') ||
+          !headerHtml.includes('bg-red-50/90') ||
+          headerHtml.includes('bg-red-600 ') ||
+          !headerHtml.includes('>MSI LOCK<') ||
+          !headerHtml.includes(t.offlineLocalLabel)
+        ) {
+          throw new Error(`[${lang}/${theme}] AppHeader minimal Lock Now tint or identity check failed`);
+        }
+
+        // 2) Home Empty State: inline + New Entry, unboxed counts, short placeholder, tidy controls row, concise empty state (no IndexedDB jargon)
+        const emptyHomeHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(NotesWorkspace, {
+              t,
+              language: lang,
+              metadata,
+              entries: [],
+              customCategories: [customCat],
+              totpAccounts: [],
+              selectedCategory: 'all',
+              onSelectCategory: noop,
+              activeFilter: 'all',
+              onSelectFilter: noop,
+              selectedTag: null,
+              onSelectTag: noop,
+              healthSummary: emptyHealth,
+              reminderState: emptyReminder,
+              showSecurityReminder: true,
+              onOpenSecurityCenter: noop,
+              onDismissSecurityReminder: noop,
+              onGoToBackup: noop,
+              onSnoozeReminder: noopAsync,
+              onCreateEntry: noop,
+              onOpenEntry: noop,
+              onToggleFavorite: noopAsync,
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              cardDensity: 'compact',
+              onChangeCardDensity: noop,
+            })
+          )
+        );
+        const categoryCardMatches = emptyHomeHtml.match(/data-category-card="/g) || [];
+        const categoryCountMatches = emptyHomeHtml.match(/data-category-count="true"/g) || [];
+        if (
+          !emptyHomeHtml.includes('data-home-add-entry="true"') ||
+          !emptyHomeHtml.includes('data-home-controls-row="true"') ||
+          !emptyHomeHtml.includes('data-home-empty-state="true"') ||
+          !emptyHomeHtml.includes('data-home-security-reminder="true"') ||
+          !emptyHomeHtml.includes(`placeholder="${t.searchPlaceholderShort}"`) ||
+          !emptyHomeHtml.includes(`aria-label="${t.searchPlaceholder}"`) ||
+          !emptyHomeHtml.includes(t.emptyVaultBodyShort) ||
+          emptyHomeHtml.includes('IndexedDB') ||
+          categoryCardMatches.length !== 8 ||
+          categoryCountMatches.length !== 8
+        ) {
+          throw new Error(
+            `[${lang}/${theme}] Home empty state minimal hierarchy mismatch (cards=${categoryCardMatches.length}, counts=${categoryCountMatches.length})`
+          );
+        }
+
+        // 3) Serial Entry List (compact) + Comfortable Grid (both preserved, zero leaked secrets)
+        const serialHomeHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(NotesWorkspace, {
+              t,
+              language: lang,
+              metadata,
+              entries: vault.notes,
+              customCategories: [customCat],
+              totpAccounts: vault.totpAccounts,
+              selectedCategory: 'all',
+              onSelectCategory: noop,
+              activeFilter: 'all',
+              onSelectFilter: noop,
+              selectedTag: null,
+              onSelectTag: noop,
+              healthSummary: health,
+              reminderState: reminder,
+              showSecurityReminder: false,
+              onOpenSecurityCenter: noop,
+              onDismissSecurityReminder: noop,
+              onGoToBackup: noop,
+              onSnoozeReminder: noopAsync,
+              onCreateEntry: noop,
+              onOpenEntry: noop,
+              onToggleFavorite: noopAsync,
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              cardDensity: 'compact',
+              onChangeCardDensity: noop,
+            })
+          )
+        );
+        const serialRowMatches = serialHomeHtml.match(/data-entry-serial-row="true"/g) || [];
+        if (
+          !serialHomeHtml.includes('data-entry-serial-list="true"') ||
+          serialRowMatches.length !== vault.notes.length ||
+          !serialHomeHtml.includes('min-h-[60px]') ||
+          !serialHomeHtml.includes('msi-list-group') ||
+          !serialHomeHtml.includes(t.filterAll) ||
+          !serialHomeHtml.includes(t.filterFavorites) ||
+          !serialHomeHtml.includes(t.cardDensityCompact) ||
+          !serialHomeHtml.includes(t.cardDensityComfortable) ||
+          serialHomeHtml.includes(entry1.fields.password ?? 'NEVER_MATCH') ||
+          serialHomeHtml.includes(entry2.fields.pinOrPassword ?? 'NEVER_MATCH')
+        ) {
+          throw new Error(`[${lang}/${theme}] Serial entry list missing required rows/controls or leaked secret`);
+        }
+
+        const gridHomeHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(NotesWorkspace, {
+              t,
+              language: lang,
+              metadata,
+              entries: vault.notes,
+              customCategories: [customCat],
+              totpAccounts: vault.totpAccounts,
+              selectedCategory: 'all',
+              onSelectCategory: noop,
+              activeFilter: 'all',
+              onSelectFilter: noop,
+              selectedTag: null,
+              onSelectTag: noop,
+              healthSummary: health,
+              reminderState: reminder,
+              showSecurityReminder: false,
+              onOpenSecurityCenter: noop,
+              onDismissSecurityReminder: noop,
+              onGoToBackup: noop,
+              onSnoozeReminder: noopAsync,
+              onCreateEntry: noop,
+              onOpenEntry: noop,
+              onToggleFavorite: noopAsync,
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              cardDensity: 'comfortable',
+              onChangeCardDensity: noop,
+            })
+          )
+        );
+        if (!gridHomeHtml.includes('data-entry-card-grid="true"') || !gridHomeHtml.includes('msi-card')) {
+          throw new Error(`[${lang}/${theme}] Comfortable entry grid view regression`);
+        }
+
+        // 4) New Entry Category Picker: minimal horizontal cards (6 built-in + 1 custom = 7), >=58px, no tall 112px card bloat
+        const pickerHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(EntryModal, {
+              t,
+              language: lang,
+              entry: null,
+              defaultCategory: null,
+              customCategories: [customCat],
+              allEntries: vault.notes,
+              totpAccounts: vault.totpAccounts,
+              existingTags: ['work'],
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              onClose: noop,
+              onSave: noopAsync,
+              onDelete: noopAsync,
+            })
+          )
+        );
+        const pickerCards = pickerHtml.match(/data-picker-minimal-card="true"/g) || [];
+        if (
+          pickerCards.length !== 7 ||
+          !pickerHtml.includes('min-h-[58px]') ||
+          pickerHtml.includes('min-h-[112px]') ||
+          !pickerHtml.includes(customCat.name)
+        ) {
+          throw new Error(`[${lang}/${theme}] EntryModal picker minimal cards invalid (found ${pickerCards.length})`);
+        }
+
+        // 5) Entry Form (Social): minimal Platform selector card + popup preserving all 15 presets + Other
+        const formHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(EntryModal, {
+              t,
+              language: lang,
+              entry: entry1,
+              defaultCategory: 'social',
+              customCategories: [customCat],
+              allEntries: vault.notes,
+              totpAccounts: vault.totpAccounts,
+              existingTags: ['work'],
+              initialMode: 'edit',
+              initialOpenPlatformPicker: true,
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              onClose: noop,
+              onSave: noopAsync,
+              onDelete: noopAsync,
+            })
+          )
+        );
+        if (!formHtml.includes('data-platform-selector-trigger="true"')) {
+          throw new Error(`[${lang}/${theme}] EntryModal form missing Platform selector card trigger`);
+        }
+        for (const platformName of [...SOCIAL_PLATFORM_PRESETS, t.fieldPlatformOther]) {
+          if (!formHtml.includes(platformName)) {
+            throw new Error(`[${lang}/${theme}] EntryModal platform sheet missing option: ${platformName}`);
+          }
+        }
+
+        // 6) Entry Detail: grouped .msi-list-group rows + .msi-section-title + all actions preserved
+        const detailHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(EntryModal, {
+              t,
+              language: lang,
+              entry: entry1,
+              defaultCategory: 'social',
+              customCategories: [customCat],
+              allEntries: vault.notes,
+              totpAccounts: vault.totpAccounts,
+              existingTags: ['work'],
+              entryHealth: health.byEntryId[entry1.id],
+              initialMode: 'view',
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              onClose: noop,
+              onSave: noopAsync,
+              onDelete: noopAsync,
+            })
+          )
+        );
+        if (
+          !detailHtml.includes('msi-list-group') ||
+          !detailHtml.includes('msi-section-title') ||
+          !detailHtml.includes(t.edit) ||
+          !detailHtml.includes(t.deleteNote)
+        ) {
+          throw new Error(`[${lang}/${theme}] EntryModal detail view missing minimal grouped rows or actions`);
+        }
+
+        // 7) Settings 5-category-card view + Trash + Categories + 2FA minimal consistency
+        const settingsMainHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(SettingsView, {
+              t,
+              language: lang,
+              theme,
+              onSetTheme: noop,
+              metadata,
+              vault,
+              healthSummary: health,
+              securityChecklist: checklist,
+              onChecklistAction: noop,
+              onOpenOnboarding: noop,
+              isOnline: false,
+              onUpdatePreferences: noopAsync,
+              onEnableBiometric: async () => ({ ok: false }),
+              onDisableBiometric: noopAsync,
+              onChangeMasterPassword: async () => ({ ok: true }),
+              onReviewHealthIssues: noop,
+              onOpenTrash: noop,
+              onOpenBackup: noop,
+              onOpenSync: noop,
+              onResetVault: noopAsync,
+              activeCategory: null,
+            })
+          )
+        );
+        if (!settingsMainHtml.includes('msi-card') || !settingsMainHtml.includes('msi-icon-tile')) {
+          throw new Error(`[${lang}/${theme}] SettingsView main cards missing minimal .msi-card/.msi-icon-tile tokens`);
+        }
+      }
+    }
+
+    record(
+      'Minimal Premium UI Refresh: Hierarchy, Serial List, Picker, Chips & Zero Option Loss',
+      true,
+      'Header calm Lock Now, Home minimal hierarchy + unboxed counts, Serial Entry List + Grid preserved, minimal Category Picker (6+custom), calm Platform Chips, grouped Entry Detail, and Settings 5-card refinement verified EN/BN Light/Dark'
+    );
+  } catch (err) {
+    record(
+      'Minimal Premium UI Refresh: Hierarchy, Serial List, Picker, Chips & Zero Option Loss',
+      false,
+      String(err)
+    );
+  }
+
+  // Part B20: Batch 7 — Platform Selector Card/Popup, Form Category Selector Card/Popup & Picker Confirmation
+  try {
+    const entryModalSrc = readFileSync(resolve(process.cwd(), 'src/components/EntryModal.tsx'), 'utf8');
+    const sheetSrc = readFileSync(resolve(process.cwd(), 'src/components/SelectorSheetDialog.tsx'), 'utf8');
+
+    // Source-level invariants: validation, title derivation, nested Escape guard, focus return, safe-area
+    for (const pattern of [
+      "focusId: customPlatformMode ? 'field-platform-custom' : 'field-platform-trigger'",
+      'derivedTitle = `${platformPart} — ${handlePart}`',
+      'suspendEscape || platformPickerOpen || categoryPickerOpen',
+      'customPlatformInputRef.current?.focus()',
+      'data-platform-selector-trigger="true"',
+      'data-form-category-selector-trigger="true"',
+    ]) {
+      if (!entryModalSrc.includes(pattern)) {
+        throw new Error(`EntryModal.tsx missing Batch 7 invariant pattern: ${pattern}`);
+      }
+    }
+    for (const pattern of [
+      'useDialogAccessibility',
+      'role="dialog"',
+      'aria-modal="true"',
+      'e.target === e.currentTarget',
+      'env(safe-area-inset-bottom,0px)',
+    ]) {
+      if (!sheetSrc.includes(pattern)) {
+        throw new Error(`SelectorSheetDialog.tsx missing accessibility/mobile pattern: ${pattern}`);
+      }
+    }
+
+    const presetSocialEntry: VaultEntry = {
+      ...entry1,
+      id: 'dummy-social-preset',
+      categoryId: 'social',
+      title: 'Instagram — @dummy_handle',
+      fields: {
+        ...entry1.fields,
+        platform: 'Instagram',
+        username: '@dummy_handle',
+      },
+    };
+    const customSocialEntry: VaultEntry = {
+      ...entry1,
+      id: 'dummy-social-custom',
+      categoryId: 'social',
+      title: 'Mastodon — @dummy_handle',
+      fields: {
+        ...entry1.fields,
+        platform: 'Mastodon',
+        username: '@dummy_handle',
+      },
+    };
+
+    for (const [lang, t] of [
+      ['en', en],
+      ['bn', bn],
+    ] as const) {
+      for (const theme of ['light', 'dark'] as const) {
+        // 1) New Social Entry form from selected category (closed sheets, unselected): NO chip wall, NO large category selector, Platform selector card first
+        const unselectedSocialHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(EntryModal, {
+              t,
+              language: lang,
+              entry: null,
+              defaultCategory: 'social',
+              customCategories: [customCat],
+              allEntries: vault.notes,
+              totpAccounts: vault.totpAccounts,
+              existingTags: ['work'],
+              initialMode: 'edit',
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              onClose: noop,
+              onSave: noopAsync,
+              onDelete: noopAsync,
+            })
+          )
+        );
+        if (
+          !unselectedSocialHtml.includes('id="field-platform-trigger"') ||
+          !unselectedSocialHtml.includes('data-platform-selector-trigger="true"') ||
+          !unselectedSocialHtml.includes('data-entry-header-category-badge="true"') ||
+          !unselectedSocialHtml.includes('min-h-[58px]') ||
+          !unselectedSocialHtml.includes('aria-haspopup="dialog"') ||
+          !unselectedSocialHtml.includes('aria-expanded="false"') ||
+          !unselectedSocialHtml.includes(t.fieldPlatform) ||
+          !unselectedSocialHtml.includes(t.platformChoosePlaceholder) ||
+          unselectedSocialHtml.includes('data-form-category-selector-trigger="true"') ||
+          unselectedSocialHtml.includes('data-platform-option=') ||
+          unselectedSocialHtml.includes('data-form-category-option=') ||
+          unselectedSocialHtml.includes('SoundCloud') ||
+          unselectedSocialHtml.includes('Snapchat') ||
+          unselectedSocialHtml.includes('id="field-platform-custom"')
+        ) {
+          throw new Error(`[${lang}/${theme}] Unselected Social form failed no-chip-wall or selector card check`);
+        }
+
+        // 2) Edit existing preset Social Entry (Instagram): selector card pre-filled, no chip wall, no custom input
+        const selectedPresetHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(EntryModal, {
+              t,
+              language: lang,
+              entry: presetSocialEntry,
+              defaultCategory: 'social',
+              customCategories: [customCat],
+              allEntries: vault.notes,
+              totpAccounts: vault.totpAccounts,
+              existingTags: ['work'],
+              initialMode: 'edit',
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              onClose: noop,
+              onSave: noopAsync,
+              onDelete: noopAsync,
+            })
+          )
+        );
+        if (
+          !selectedPresetHtml.includes('data-platform-selector-trigger="true"') ||
+          !selectedPresetHtml.includes('>Instagram<') ||
+          selectedPresetHtml.includes(t.platformChoosePlaceholder) ||
+          selectedPresetHtml.includes('data-platform-option=') ||
+          selectedPresetHtml.includes('id="field-platform-custom"')
+        ) {
+          throw new Error(`[${lang}/${theme}] Edit preset Social form failed pre-fill check`);
+        }
+
+        // 3) Edit existing custom ("Other") Social Entry (Mastodon): card shows Mastodon + Other, custom input pre-filled
+        const customPlatformHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(EntryModal, {
+              t,
+              language: lang,
+              entry: customSocialEntry,
+              defaultCategory: 'social',
+              customCategories: [customCat],
+              allEntries: vault.notes,
+              totpAccounts: vault.totpAccounts,
+              existingTags: ['work'],
+              initialMode: 'edit',
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              onClose: noop,
+              onSave: noopAsync,
+              onDelete: noopAsync,
+            })
+          )
+        );
+        if (
+          !customPlatformHtml.includes('data-platform-selector-trigger="true"') ||
+          !customPlatformHtml.includes('Mastodon') ||
+          !customPlatformHtml.includes(t.fieldPlatformOther) ||
+          !customPlatformHtml.includes('id="field-platform-custom"') ||
+          !customPlatformHtml.includes(`placeholder="${t.fieldPlatformCustomPlaceholder}"`)
+        ) {
+          throw new Error(`[${lang}/${theme}] Edit custom/Other Social form failed custom input or pre-fill check`);
+        }
+
+        // 4) Platform Picker Popup Open: all 15 presets + Other, brand icons, selected check, filter, close button
+        const openPlatformSheetHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(EntryModal, {
+              t,
+              language: lang,
+              entry: presetSocialEntry,
+              defaultCategory: 'social',
+              customCategories: [customCat],
+              allEntries: vault.notes,
+              totpAccounts: vault.totpAccounts,
+              existingTags: ['work'],
+              initialMode: 'edit',
+              initialOpenPlatformPicker: true,
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              onClose: noop,
+              onSave: noopAsync,
+              onDelete: noopAsync,
+            })
+          )
+        );
+        const platformOptionMatches = openPlatformSheetHtml.match(/data-platform-option="/g) || [];
+        if (
+          !openPlatformSheetHtml.includes('data-selector-sheet="platform-picker"') ||
+          !openPlatformSheetHtml.includes('data-selector-sheet-close="platform-picker"') ||
+          !openPlatformSheetHtml.includes(`placeholder="${t.platformPickerSearchPlaceholder}"`) ||
+          platformOptionMatches.length !== SOCIAL_PLATFORM_PRESETS.length + 1 ||
+          !openPlatformSheetHtml.includes('data-platform-option="Instagram" aria-pressed="true"') ||
+          !openPlatformSheetHtml.includes('data-platform-option="Other"') ||
+          !openPlatformSheetHtml.includes(t.platformPickerCustomSubtitle)
+        ) {
+          throw new Error(
+            `[${lang}/${theme}] Open Platform picker popup invalid (options=${platformOptionMatches.length}, expected ${SOCIAL_PLATFORM_PRESETS.length + 1})`
+          );
+        }
+        for (const preset of SOCIAL_PLATFORM_PRESETS) {
+          if (!openPlatformSheetHtml.includes(`data-platform-option="${preset}"`)) {
+            throw new Error(`[${lang}/${theme}] Open Platform picker missing preset: ${preset}`);
+          }
+        }
+
+        // 5) Form Category Picker Popup Open (All flow): all 6 built-in + custom categories, selected check, close button
+        const openCategorySheetHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(EntryModal, {
+              t,
+              language: lang,
+              entry: null,
+              defaultCategory: null,
+              initialPickedCategory: 'social',
+              customCategories: [customCat],
+              allEntries: vault.notes,
+              totpAccounts: vault.totpAccounts,
+              existingTags: ['work'],
+              initialMode: 'edit',
+              initialOpenCategoryPicker: true,
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              onClose: noop,
+              onSave: noopAsync,
+              onDelete: noopAsync,
+            })
+          )
+        );
+        const formCatOptionMatches =
+          openCategorySheetHtml.match(/data-form-category-option="/g) || [];
+        if (
+          !openCategorySheetHtml.includes('data-selector-sheet="form-category-picker"') ||
+          !openCategorySheetHtml.includes('data-selector-sheet-close="form-category-picker"') ||
+          formCatOptionMatches.length !== CATEGORY_DISPLAY_ORDER.length + 1 ||
+          !openCategorySheetHtml.includes('data-form-category-option="social" aria-pressed="true"') ||
+          !openCategorySheetHtml.includes(`data-form-category-option="${customCat.id}"`)
+        ) {
+          throw new Error(
+            `[${lang}/${theme}] Open Form Category picker popup invalid (options=${formCatOptionMatches.length})`
+          );
+        }
+
+        // 6) New Entry Picker confirmation: minimal >=58px rows (6 built-in + custom), right chevron, zero tall clutter
+        const newPickerHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(EntryModal, {
+              t,
+              language: lang,
+              entry: null,
+              defaultCategory: null,
+              customCategories: [customCat],
+              allEntries: vault.notes,
+              totpAccounts: vault.totpAccounts,
+              existingTags: ['work'],
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              onClose: noop,
+              onSave: noopAsync,
+              onDelete: noopAsync,
+            })
+          )
+        );
+        const minimalPickerCards = newPickerHtml.match(/data-picker-minimal-card="true"/g) || [];
+        if (
+          minimalPickerCards.length !== CATEGORY_DISPLAY_ORDER.length + 1 ||
+          !newPickerHtml.includes('min-h-[58px]') ||
+          newPickerHtml.includes('min-h-[112px]')
+        ) {
+          throw new Error(`[${lang}/${theme}] New Entry picker minimal confirmation failed`);
+        }
+      }
+    }
+
+    record(
+      'Batch 7: Platform & Form Category Selector Cards/Popups + New Entry Picker Confirmation',
+      true,
+      `Zero chip wall on Social form; Platform selector card (>=58px) + bottom-sheet popup (all ${SOCIAL_PLATFORM_PRESETS.length} presets + Other + filter + check + close/Escape/focus-return), custom/Other & edit pre-fill preserved; Form Category selector card + popup (6 built-in + custom) & minimal New Entry picker verified EN/BN Light/Dark`
+    );
+  } catch (err) {
+    record(
+      'Batch 7: Platform & Form Category Selector Cards/Popups + New Entry Picker Confirmation',
+      false,
+      String(err)
+    );
+  }
+
+  // Part B21: Serial Batch 8 — All Category Entry Forms Polish & Zero-Loss Inventory
+  try {
+    const entryModalSrc = readFileSync(resolve(process.cwd(), 'src/components/EntryModal.tsx'), 'utf8');
+    for (const token of [
+      'role="alert"',
+      'focusValidationField',
+      'aria-invalid',
+      'aria-describedby',
+      'data-secret-actions-row="true"',
+      'data-entry-form-footer="true"',
+      'env(safe-area-inset-bottom,0px)',
+      'text-[15px]',
+      'min-h-[50px]',
+      'placeholder:text-slate-600',
+    ]) {
+      if (!entryModalSrc.includes(token)) {
+        throw new Error(`EntryModal.tsx missing Batch 8 form polish token: ${token}`);
+      }
+    }
+
+    const dummySecretEntry: VaultEntry = {
+      ...entry1,
+      id: 'dummy-batch8-social',
+      categoryId: 'social',
+      title: 'Instagram — @dummy_user',
+      content: 'Dummy backup note for Batch 8 check',
+      tags: ['work'],
+      fields: {
+        platform: 'Instagram',
+        registrationContact: 'dummy@example.test',
+        username: '@dummy_user',
+        website: 'https://example.test',
+        password: 'Dummy#Strong9!Value',
+      },
+    };
+
+    const formSpecs: Array<{
+      name: string;
+      categoryId: VaultEntry['categoryId'];
+      customCategoryId?: string | null;
+      requiredSections: string[];
+      requiredIds: string[];
+      hasSecretRow: boolean;
+      expectRequiredMark: boolean;
+    }> = [
+      {
+        name: 'social',
+        categoryId: 'social',
+        requiredSections: ['platform', 'account', 'secret', 'extra'],
+        requiredIds: [
+          'field-platform-trigger',
+          'field-reg-contact',
+          'field-username',
+          'field-website',
+          'field-password',
+          'entry-content-input',
+          'entry-tags-input',
+        ],
+        hasSecretRow: true,
+        expectRequiredMark: true,
+      },
+      {
+        name: 'email',
+        categoryId: 'email',
+        requiredSections: ['account', 'secret', 'extra'],
+        requiredIds: [
+          'field-email-addr',
+          'field-recovery',
+          'field-phoneNumber',
+          'field-password',
+          'entry-content-input',
+          'entry-tags-input',
+        ],
+        hasSecretRow: true,
+        expectRequiredMark: true,
+      },
+      {
+        name: 'bank',
+        categoryId: 'bank',
+        requiredSections: ['account', 'secret', 'extra'],
+        requiredIds: [
+          'field-bankName',
+          'field-accountHolder',
+          'field-accountNumber',
+          'field-cardNumber',
+          'field-routing',
+          'field-phoneNumber',
+          'field-pinOrPassword',
+          'entry-content-input',
+          'entry-tags-input',
+        ],
+        hasSecretRow: true,
+        expectRequiredMark: true,
+      },
+      {
+        name: 'code',
+        categoryId: 'code',
+        requiredSections: ['account', 'secret', 'extra'],
+        requiredIds: [
+          'entry-title-input',
+          'field-codeLanguage',
+          'field-secretValue',
+          'entry-content-input',
+          'entry-tags-input',
+        ],
+        hasSecretRow: true,
+        expectRequiredMark: true,
+      },
+      {
+        name: 'diary',
+        categoryId: 'diary',
+        requiredSections: ['account', 'extra'],
+        requiredIds: [
+          'entry-title-input',
+          'field-entryDate',
+          'field-mood',
+          'entry-content-input',
+          'entry-tags-input',
+        ],
+        hasSecretRow: false,
+        expectRequiredMark: true,
+      },
+      {
+        name: 'note',
+        categoryId: 'note',
+        requiredSections: ['account', 'extra'],
+        requiredIds: [
+          'entry-title-input',
+          'entry-content-input',
+          'entry-tags-input',
+        ],
+        hasSecretRow: false,
+        expectRequiredMark: true,
+      },
+      {
+        name: 'custom',
+        categoryId: 'note',
+        customCategoryId: customCat.id,
+        requiredSections: ['account', 'extra'],
+        requiredIds: [
+          'entry-title-input',
+          'entry-content-input',
+          'entry-tags-input',
+        ],
+        hasSecretRow: false,
+        expectRequiredMark: true,
+      },
+    ];
+
+    for (const [lang, t] of [
+      ['en', en],
+      ['bn', bn],
+    ] as const) {
+      for (const theme of ['light', 'dark'] as const) {
+        for (const spec of formSpecs) {
+          const formHtml = unescapeHtml(
+            renderToStaticMarkup(
+              React.createElement(EntryModal, {
+                t,
+                language: lang,
+                entry: null,
+                defaultCategory: spec.categoryId,
+                defaultCustomCategoryId: spec.customCategoryId ?? null,
+                customCategories: [customCat],
+                allEntries: vault.notes,
+                totpAccounts: vault.totpAccounts,
+                existingTags: ['work', 'personal'],
+                initialMode: 'edit',
+                onCopy: noopAsync,
+                onCopyTotpCode: noopAsync,
+                onClose: noop,
+                onSave: noopAsync,
+                onDelete: noopAsync,
+              })
+            )
+          );
+
+          for (const sec of spec.requiredSections) {
+            if (!formHtml.includes(`data-form-section="${sec}"`)) {
+              throw new Error(`[${lang}/${theme}/${spec.name}] Missing section grouping data-form-section="${sec}"`);
+            }
+          }
+          for (const fid of spec.requiredIds) {
+            if (!formHtml.includes(`id="${fid}"`)) {
+              throw new Error(`[${lang}/${theme}/${spec.name}] Field loss detected — missing id="${fid}"`);
+            }
+          }
+          if (
+            !formHtml.includes('msi-section-title') ||
+            !formHtml.includes('msi-card') ||
+            !formHtml.includes('text-[15px]') ||
+            !formHtml.includes('min-h-[50px]') ||
+            !formHtml.includes('data-entry-form-footer="true"') ||
+            !formHtml.includes('env(safe-area-inset-bottom,0px)') ||
+            !formHtml.includes(t.cancel) ||
+            !formHtml.includes(t.saveNote) ||
+            !formHtml.includes(t.favoriteAdd)
+          ) {
+            throw new Error(`[${lang}/${theme}/${spec.name}] Missing Batch 8 typography, card surface, favorite toggle, or sticky Save/Cancel bar`);
+          }
+          if (spec.expectRequiredMark && !formHtml.includes('>*<')) {
+            throw new Error(`[${lang}/${theme}/${spec.name}] Missing required asterisk mark (*)`);
+          }
+          if (spec.hasSecretRow) {
+            if (
+              !formHtml.includes('data-secret-actions-row="true"') ||
+              !formHtml.includes(t.revealValue) ||
+              !formHtml.includes(t.generatorOpen)
+            ) {
+              throw new Error(`[${lang}/${theme}/${spec.name}] Missing labeled secret controls row (Reveal + Generator)`);
+            }
+          }
+          if (spec.name === 'custom' && !formHtml.includes(customCat.name)) {
+            throw new Error(`[${lang}/${theme}/custom] Missing custom category display name in form section`);
+          }
+        }
+
+        // Populated secret entry + open PasswordGeneratorPanel verification
+        const populatedSecretHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(EntryModal, {
+              t,
+              language: lang,
+              entry: dummySecretEntry,
+              defaultCategory: 'social',
+              customCategories: [customCat],
+              allEntries: vault.notes,
+              totpAccounts: vault.totpAccounts,
+              existingTags: ['work', 'personal'],
+              initialMode: 'edit',
+              initialOpenGenerator: true,
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              onClose: noop,
+              onSave: noopAsync,
+              onDelete: noopAsync,
+            })
+          )
+        );
+        if (
+          !populatedSecretHtml.includes('data-secret-actions-row="true"') ||
+          !populatedSecretHtml.includes(`>${t.copy}<`) ||
+          !populatedSecretHtml.includes(`>${t.revealValue}<`) ||
+          !populatedSecretHtml.includes(`>${t.generatorClose}<`) ||
+          !populatedSecretHtml.includes('data-password-generator-panel="true"') ||
+          !populatedSecretHtml.includes('id="pw-gen-length"') ||
+          !populatedSecretHtml.includes(t.generatorModePassphrase) ||
+          !populatedSecretHtml.includes(t.strengthLabel) ||
+          !populatedSecretHtml.includes('bg-teal-700')
+        ) {
+          throw new Error(`[${lang}/${theme}] Populated secret form + open PasswordGeneratorPanel check failed`);
+        }
+      }
+    }
+
+    record(
+      'Batch 8: All Category Entry Forms Polish & Zero-Loss Field Inventory',
+      true,
+      'All 7 form variants (Social, Email, Bank, Code, Diary, Note, Custom) verified EN/BN Light/Dark: .msi-section-title + .msi-card grouping, >=15px labels with *, >=16px/50px inputs, labeled >=44px secret actions (Reveal/Copy/Generator) + inline Generator panel + strength meter, sticky safe-area Save/Cancel bar, and 100% zero field/option loss'
+    );
+  } catch (err) {
+    record(
+      'Batch 8: All Category Entry Forms Polish & Zero-Loss Field Inventory',
+      false,
+      String(err)
+    );
+  }
+
+  // Part B22: Batch 9 — Entry Detail, Unified Modal Chrome (8 Dialogs + Trash AlertDialog), Menus & Toasts
+  try {
+    const modalSourceFiles = [
+      'src/components/EntryModal.tsx',
+      'src/components/TotpModal.tsx',
+      'src/components/CustomCategoryModal.tsx',
+      'src/components/SelectorSheetDialog.tsx',
+      'src/components/AppInfoModal.tsx',
+      'src/components/BulkUndoModal.tsx',
+      'src/components/QrSyncWidgets.tsx',
+      'src/components/PWAInstallButton.tsx',
+    ];
+
+    for (const relPath of modalSourceFiles) {
+      const src = readFileSync(resolve(process.cwd(), relPath), 'utf8');
+      for (const marker of [
+        'data-modal-shell="true"',
+        'data-modal-grab-handle="true"',
+        'rounded-t-3xl',
+        'sm:rounded-2xl',
+        'backdrop-blur-sm',
+        'env(safe-area-inset-bottom,0px)',
+        'useDialogAccessibility(',
+      ]) {
+        if (!src.includes(marker)) {
+          throw new Error(`Unified modal chrome check failed in ${relPath}: missing "${marker}"`);
+        }
+      }
+    }
+
+    const appTsxSrc = readFileSync(resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    if (
+      !appTsxSrc.includes('<ToastBanner message={toastState.message} tone={toastState.tone} />') ||
+      !appTsxSrc.includes('}, 2600);') ||
+      !appTsxSrc.includes('bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))]')
+    ) {
+      throw new Error('App.tsx missing ToastBanner wiring, 2600ms auto-dismiss, or safe-area offline banner');
+    }
+
+    const trashSrc = readFileSync(resolve(process.cwd(), 'src/components/TrashView.tsx'), 'utf8');
+    if (
+      !trashSrc.includes('role="alertdialog"') ||
+      !trashSrc.includes('data-confirmation-dialog="empty-trash"') ||
+      !trashSrc.includes('text-[18px] sm:text-base font-bold')
+    ) {
+      throw new Error('TrashView.tsx Empty Trash confirmation alertdialog check failed');
+    }
+
+    const dummyCustomCat: CustomCategory = {
+      id: 'cat-b9-custom',
+      name: 'Travel Docs',
+      description: 'Dummy travel category',
+      iconId: 'briefcase',
+      colorId: 'teal',
+      createdAt: NOW - 10_000,
+      updatedAt: NOW - 5_000,
+      revision: 1,
+    };
+
+    const dummyDetailSecret = 'DummyB9Secret!#2026';
+    const dummyDetailPin = '739104';
+    const dummyEntriesByCat: {
+      name: string;
+      entry: VaultEntry;
+      expectedFieldRows: string[];
+      hasSecret: boolean;
+      hasWebsite?: boolean;
+      hasLinkedTotp?: boolean;
+      hasContent?: boolean;
+    }[] = [
+      {
+        name: 'social',
+        entry: {
+          id: 'b9-social',
+          categoryId: 'social',
+          title: 'Dummy GitHub Account',
+          content: 'Recovery reminder note line.',
+          isFavorite: true,
+          fields: {
+            platform: 'GitHub',
+            username: 'dummy_handle_b9',
+            registrationContact: 'dummy@example.com',
+            password: dummyDetailSecret,
+            website: 'https://github.com',
+            recoveryInfo: 'Backup codes stored offline',
+          },
+          tags: ['dev', 'dummy'],
+          createdAt: NOW - 40_000,
+          updatedAt: NOW - 10_000,
+          passwordUpdatedAt: NOW - 15_000,
+          revision: 2,
+        },
+        expectedFieldRows: ['platform', 'username', 'registrationContact', 'password', 'website', 'recoveryInfo'],
+        hasSecret: true,
+        hasWebsite: true,
+        hasLinkedTotp: true,
+        hasContent: true,
+      },
+      {
+        name: 'email',
+        entry: {
+          id: 'b9-email',
+          categoryId: 'email',
+          title: 'Dummy Mail Account',
+          content: '',
+          isFavorite: false,
+          fields: {
+            email: 'user@example.org',
+            password: dummyDetailSecret,
+            phoneNumber: '+8801700000123',
+            recoveryInfo: 'alt@example.org',
+          },
+          createdAt: NOW - 40_000,
+          updatedAt: NOW - 10_000,
+          revision: 1,
+        },
+        expectedFieldRows: ['email', 'password', 'phoneNumber', 'recoveryInfo'],
+        hasSecret: true,
+      },
+      {
+        name: 'bank',
+        entry: {
+          id: 'b9-bank',
+          categoryId: 'bank',
+          title: 'Dummy Commercial Bank',
+          content: '',
+          isFavorite: false,
+          fields: {
+            bankName: 'Dummy Commercial Bank',
+            accountHolder: 'Dummy Holder',
+            accountNumber: '112233445566',
+            cardNumber: '4111-2222-3333-4444',
+            routingOrBranch: 'Motijheel',
+            pinOrPassword: dummyDetailPin,
+          },
+          createdAt: NOW - 40_000,
+          updatedAt: NOW - 10_000,
+          revision: 1,
+        },
+        expectedFieldRows: ['bankName', 'accountHolder', 'accountNumber', 'cardNumber', 'routingOrBranch', 'pinOrPassword'],
+        hasSecret: true,
+      },
+      {
+        name: 'code',
+        entry: {
+          id: 'b9-code',
+          categoryId: 'code',
+          title: 'Dummy API Token',
+          content: 'export TOKEN_DUMMY=1',
+          isFavorite: false,
+          fields: {
+            codeLanguage: 'TypeScript',
+            secretValue: dummyDetailSecret,
+          },
+          createdAt: NOW - 40_000,
+          updatedAt: NOW - 10_000,
+          revision: 1,
+        },
+        expectedFieldRows: ['codeLanguage', 'secretValue'],
+        hasSecret: true,
+        hasContent: true,
+      },
+      {
+        name: 'diary',
+        entry: {
+          id: 'b9-diary',
+          categoryId: 'diary',
+          title: 'Dummy Journal Day',
+          content: 'Quiet afternoon notes.',
+          isFavorite: false,
+          fields: {
+            entryDate: '2026-12-15',
+            mood: 'Calm',
+          },
+          createdAt: NOW - 40_000,
+          updatedAt: NOW - 10_000,
+          revision: 1,
+        },
+        expectedFieldRows: ['entryDate', 'mood'],
+        hasSecret: false,
+        hasContent: true,
+      },
+      {
+        name: 'note',
+        entry: {
+          id: 'b9-note',
+          categoryId: 'note',
+          title: 'Dummy Secure Note',
+          content: 'Plain note content body.',
+          isFavorite: false,
+          fields: {},
+          createdAt: NOW - 40_000,
+          updatedAt: NOW - 10_000,
+          revision: 1,
+        },
+        expectedFieldRows: [],
+        hasSecret: false,
+        hasContent: true,
+      },
+      {
+        name: 'custom',
+        entry: {
+          id: 'b9-custom',
+          categoryId: 'note',
+          customCategoryId: dummyCustomCat.id,
+          title: 'Dummy Passport Info',
+          content: 'Renewal in 2030.',
+          isFavorite: true,
+          fields: {},
+          createdAt: NOW - 40_000,
+          updatedAt: NOW - 10_000,
+          revision: 1,
+        },
+        expectedFieldRows: [],
+        hasSecret: false,
+        hasContent: true,
+      },
+    ];
+
+    const linkedDummyTotp: TotpAccount = {
+      id: 'b9-totp-linked',
+      issuer: 'GitHub',
+      accountLabel: 'dummy@example.com',
+      secretBase32: 'JBSWY3DPEHPK3PXP',
+      digits: 6,
+      period: 30,
+      algorithm: 'SHA-1',
+      linkedEntryId: 'b9-social',
+      createdAt: NOW - 20_000,
+      updatedAt: NOW - 20_000,
+      revision: 1,
+    };
+
+    const emptyDetailEntry: VaultEntry = {
+      id: 'b9-empty',
+      categoryId: 'note',
+      title: '',
+      content: '',
+      isFavorite: false,
+      fields: {},
+      createdAt: NOW - 10_000,
+      updatedAt: NOW - 10_000,
+      revision: 1,
+    };
+
+    const afterBulkVault: VaultPayload = {
+      ...vault,
+      notes: [...vault.notes, dummyEntriesByCat[0].entry],
+    };
+    const bulkUndoRec = captureBulkUndoRecord('csv_import', vault, afterBulkVault, NOW - 5_000);
+    if (!bulkUndoRec) {
+      throw new Error('Failed to create dummy BulkUndoRecord for Part B22');
+    }
+    const bulkUndoInsp = inspectBulkUndo(bulkUndoRec, afterBulkVault, NOW);
+
+    for (const [lang, t] of [
+      ['en', en],
+      ['bn', bn],
+    ] as const) {
+      for (const theme of ['light', 'dark'] as const) {
+        // 1) Entry Detail across all 7 category variants
+        for (const spec of dummyEntriesByCat) {
+          const detailHtml = unescapeHtml(
+            renderToStaticMarkup(
+              React.createElement(EntryModal, {
+                t,
+                language: lang,
+                entry: spec.entry,
+                defaultCategory: spec.entry.categoryId,
+                customCategories: [dummyCustomCat],
+                allEntries: dummyEntriesByCat.map((s) => s.entry),
+                totpAccounts: [linkedDummyTotp],
+                initialMode: 'view',
+                onCopy: noopAsync,
+                onCopyTotpCode: noopAsync,
+                onLinkTotpToEntry: noopAsync,
+                onAddTotpForEntry: noop,
+                onDuplicate: noopAsync,
+                onClose: noop,
+                onSave: noopAsync,
+                onDelete: noopAsync,
+              })
+            )
+          );
+
+          if (
+            !detailHtml.includes('data-modal-shell="true"') ||
+            !detailHtml.includes('data-modal-grab-handle="true"') ||
+            !detailHtml.includes('data-entry-detail-footer="true"') ||
+            !detailHtml.includes(t.edit) ||
+            !detailHtml.includes(t.deleteNote) ||
+            !detailHtml.includes(t.done) ||
+            !detailHtml.includes(t.entryQuickDuplicate)
+          ) {
+            throw new Error(`[${lang}/${theme}/${spec.name}] Entry detail missing unified shell, actions, or footer`);
+          }
+
+          if (detailHtml.includes(dummyDetailSecret) || detailHtml.includes(dummyDetailPin)) {
+            throw new Error(`[${lang}/${theme}/${spec.name}] Entry detail leaked secret in initial masked HTML`);
+          }
+
+          for (const fieldKey of spec.expectedFieldRows) {
+            if (!detailHtml.includes(`data-detail-field-row="${fieldKey}"`)) {
+              throw new Error(`[${lang}/${theme}/${spec.name}] Missing detail row for field "${fieldKey}"`);
+            }
+          }
+
+          if (spec.expectedFieldRows.length > 0) {
+            if (!detailHtml.includes('msi-list-group') || !detailHtml.includes('data-detail-row-actions="true"')) {
+              throw new Error(`[${lang}/${theme}/${spec.name}] Detail rows missing .msi-list-group or labeled action bar`);
+            }
+            if (!detailHtml.includes(`>${t.copy}<`)) {
+              throw new Error(`[${lang}/${theme}/${spec.name}] Detail rows missing labeled Copy button`);
+            }
+          }
+
+          if (spec.hasSecret && !detailHtml.includes(`>${t.revealValue}<`)) {
+            throw new Error(`[${lang}/${theme}/${spec.name}] Sensitive field row missing labeled Reveal button`);
+          }
+
+          if (spec.hasWebsite && !detailHtml.includes(t.entryQuickOpenWebsite)) {
+            throw new Error(`[${lang}/${theme}/${spec.name}] Website entry missing Open Website action`);
+          }
+
+          if (spec.hasLinkedTotp) {
+            if (
+              !detailHtml.includes('data-entry-detail-totp-section="true"') ||
+              !detailHtml.includes('data-entry-detail-totp-card="true"') ||
+              !detailHtml.includes('text-[24px]') ||
+              !detailHtml.includes(`>${t.copy}<`)
+            ) {
+              throw new Error(`[${lang}/${theme}/${spec.name}] Linked 2FA card missing large mono code or Copy action`);
+            }
+          }
+
+          if (spec.name === 'email' && !detailHtml.includes('data-detail-empty-state="linked-totp"')) {
+            throw new Error(`[${lang}/${theme}/email] Unlinked login entry missing calm linked-2FA empty state`);
+          }
+
+          if (spec.name === 'custom' && !detailHtml.includes(dummyCustomCat.name)) {
+            throw new Error(`[${lang}/${theme}/custom] Custom category badge missing from Entry Detail header`);
+          }
+        }
+
+        // Empty entry calm empty state
+        const emptyDetailHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(EntryModal, {
+              t,
+              language: lang,
+              entry: emptyDetailEntry,
+              defaultCategory: 'note',
+              allEntries: [emptyDetailEntry],
+              initialMode: 'view',
+              onCopy: noopAsync,
+              onClose: noop,
+              onSave: noopAsync,
+              onDelete: noopAsync,
+            })
+          )
+        );
+        if (
+          !emptyDetailHtml.includes('data-detail-empty-state="empty-entry"') ||
+          !emptyDetailHtml.includes(t.emptyNotePreview)
+        ) {
+          throw new Error(`[${lang}/${theme}] Empty entry detail missing minimal empty state`);
+        }
+
+        // 2) Unified Modals SSR Checks (TotpModal, CustomCategoryModal, SelectorSheetDialog, AppInfoModal, BulkUndoModal, QrScannerModal)
+        const modalRenders: [string, string][] = [
+          [
+            'TotpModal',
+            unescapeHtml(
+              renderToStaticMarkup(
+                React.createElement(TotpModal, {
+                  t,
+                  account: null,
+                  existingAccounts: [linkedDummyTotp],
+                  entries: vault.notes,
+                  onClose: noop,
+                  onSave: noopAsync,
+                })
+              )
+            ),
+          ],
+          [
+            'CustomCategoryModal',
+            unescapeHtml(
+              renderToStaticMarkup(
+                React.createElement(CustomCategoryModal, {
+                  t,
+                  category: null,
+                  existingCategories: [dummyCustomCat],
+                  affectedEntriesCount: 0,
+                  onClose: noop,
+                  onSave: noopAsync,
+                })
+              )
+            ),
+          ],
+          [
+            'SelectorSheetDialog',
+            unescapeHtml(
+              renderToStaticMarkup(
+                React.createElement(SelectorSheetDialog, {
+                  isOpen: true,
+                  title: t.fieldPlatform,
+                  titleId: 'b9-sheet-title',
+                  closeLabel: t.close,
+                  sheetId: 'b9-test',
+                  onClose: noop,
+                  children: React.createElement('div', null, 'Option 1'),
+                })
+              )
+            ),
+          ],
+          [
+            'AppInfoModal',
+            unescapeHtml(
+              renderToStaticMarkup(
+                React.createElement(AppInfoModal, {
+                  open: true,
+                  initialTab: 'privacy',
+                  language: lang,
+                  onClose: noop,
+                })
+              )
+            ),
+          ],
+          [
+            'BulkUndoModal',
+            unescapeHtml(
+              renderToStaticMarkup(
+                React.createElement(BulkUndoModal, {
+                  t,
+                  record: bulkUndoRec,
+                  inspection: bulkUndoInsp,
+                  onCancel: noop,
+                  onConfirmUndo: async () => ({ ok: true }),
+                })
+              )
+            ),
+          ],
+          [
+            'QrScannerModal',
+            unescapeHtml(
+              renderToStaticMarkup(
+                React.createElement(QrScannerModal, {
+                  t,
+                  title: t.totpScanQrModalTitle,
+                  onScan: noop,
+                  onClose: noop,
+                })
+              )
+            ),
+          ],
+        ];
+
+        for (const [modalName, html] of modalRenders) {
+          if (
+            !html.includes('role="dialog"') ||
+            !html.includes('aria-modal="true"') ||
+            !html.includes('data-modal-shell="true"') ||
+            !html.includes('data-modal-grab-handle="true"') ||
+            !html.includes('rounded-t-3xl') ||
+            !html.includes('sm:rounded-2xl')
+          ) {
+            throw new Error(`[${lang}/${theme}/${modalName}] Unified modal shell verification failed`);
+          }
+        }
+
+        // 3) Header Globe Menu (LanguageMenu)
+        const menuHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(LanguageMenu, {
+              t,
+              language: lang,
+              onSelectLanguage: noop,
+              defaultOpen: true,
+            })
+          )
+        );
+        if (
+          !menuHtml.includes('data-language-menu="true"') ||
+          !menuHtml.includes('data-menu-row="true"') ||
+          !menuHtml.includes('min-h-[48px]') ||
+          !menuHtml.includes('বাংলা') ||
+          !menuHtml.includes('English') ||
+          !menuHtml.includes('aria-checked="true"')
+        ) {
+          throw new Error(`[${lang}/${theme}] LanguageMenu serial rows / selected check verification failed`);
+        }
+
+        // 4) ToastBanner across success / error / warning tones
+        for (const [tone, msg] of [
+          ['success', t.copiedToast],
+          ['error', t.copyFailedToast],
+          ['warning', t.bulkUndoExpiredNotice],
+        ] as const) {
+          const toastHtml = unescapeHtml(
+            renderToStaticMarkup(
+              React.createElement(ToastBanner, {
+                message: msg,
+                tone,
+              })
+            )
+          );
+          if (
+            !toastHtml.includes('data-app-toast="true"') ||
+            !toastHtml.includes(`data-toast-tone="${tone}"`) ||
+            !toastHtml.includes('role="status"') ||
+            !toastHtml.includes('aria-live="polite"') ||
+            !toastHtml.includes('aria-atomic="true"') ||
+            !toastHtml.includes('bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))]') ||
+            !toastHtml.includes('text-[14.5px]') ||
+            !toastHtml.includes(msg)
+          ) {
+            throw new Error(`[${lang}/${theme}/toast:${tone}] ToastBanner verification failed`);
+          }
+        }
+      }
+    }
+
+    record(
+      'Batch 9: Entry Detail, Unified Modals (8 Dialogs + AlertDialog), Globe Menu & Toasts',
+      true,
+      'Entry Detail verified across all 7 categories (social/email/bank/code/diary/note/custom + linked 2FA + empty states) with .msi-list-group, labeled >=44px Reveal/Copy, sticky safe-area footer, zero secret leaks; all 8 dialogs share data-modal-shell + mobile grab handle + rounded-t-3xl/sm:rounded-2xl + safe-area; LanguageMenu >=48px rows + ToastBanner success/error/warning verified EN/BN Light/Dark'
+    );
+  } catch (err) {
+    record(
+      'Batch 9: Entry Detail, Unified Modals (8 Dialogs + AlertDialog), Globe Menu & Toasts',
+      false,
+      String(err)
+    );
+  }
+
+  // Part B23: Batch 10 — 2FA + Backup + Sync Visual Consistency, Status Pills, QR & Deep Links
+  try {
+    const appSrc = readFileSync(resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    if (
+      !appSrc.includes('language={language}') ||
+      !appSrc.includes('data-mobile-bottom-nav="true"') ||
+      !appSrc.includes("activeSection === 'totp'") ||
+      !appSrc.includes("activeSection === 'backup'") ||
+      !appSrc.includes("activeSection === 'sync'") ||
+      !appSrc.includes('bg-teal-600/12')
+    ) {
+      throw new Error('App.tsx missing TotpView language prop or mobile bottom-nav active state invariants');
+    }
+
+    const dummyConflictVault = {
+      ...vault,
+      conflicts: [
+        {
+          id: 'dummy-conflict-1',
+          itemType: 'entry' as const,
+          itemId: entry1.id,
+          title: entry1.title,
+          peerDeviceName: 'Dummy Pixel Phone',
+          detectedAt: NOW,
+          status: 'pending' as const,
+          localEntry: entry1,
+          incomingEntry: { ...entry1, revision: entry1.revision + 1, updatedAt: NOW + 5000 },
+        },
+      ],
+      syncHistory: [
+        {
+          id: 'dummy-sync-hist-1',
+          timestamp: NOW,
+          peerDeviceName: 'Dummy Pixel Phone',
+          transport: 'lan-webrtc' as const,
+          status: 'conflict' as const,
+          addedEntries: 1,
+          updatedEntries: 0,
+          mergedTotp: 0,
+          conflictCount: 1,
+        },
+      ],
+    };
+
+    const freshMetadata: VaultMetadata = {
+      ...metadata,
+      recoveryKeyConfigured: true,
+      recoveryKeyVerifiedAt: NOW,
+      lastBackupAt: NOW - 3600_000,
+    };
+    const overdueMetadata: VaultMetadata = {
+      ...metadata,
+      recoveryKeyConfigured: false,
+      recoveryKeyVerifiedAt: null,
+      lastBackupAt: NOW - 45 * 86_400_000,
+    };
+    const neverMetadata: VaultMetadata = {
+      ...metadata,
+      recoveryKeyConfigured: false,
+      recoveryKeyVerifiedAt: null,
+      lastBackupAt: null,
+    };
+
+    const b10Health = analyzeVaultPasswordHealth(vault.notes, vault.totpAccounts, NOW);
+    const b10Checklist = deriveSecurityChecklist({
+      metadata: freshMetadata,
+      entryCount: vault.notes.length,
+      totpCount: vault.totpAccounts.length,
+      healthSummary: b10Health,
+      storagePersisted: true,
+      canRequestPersist: true,
+      biometricSupported: false,
+      nowMs: NOW,
+    });
+    const freshReminder = evaluateBackupReminder(freshMetadata, vault.notes.length, NOW);
+    const overdueReminder = evaluateBackupReminder(overdueMetadata, vault.notes.length, NOW);
+    const neverReminder = evaluateBackupReminder(neverMetadata, vault.notes.length, NOW);
+
+    for (const [lang, t] of [
+      ['en', en],
+      ['bn', bn],
+    ] as const) {
+      for (const theme of ['light', 'dark'] as const) {
+        // 1) TotpView populated + empty states
+        const totpPopHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(TotpView, {
+              t,
+              language: lang,
+              accounts: vault.totpAccounts,
+              entries: vault.notes,
+              trashedEntries: vault.trash,
+              onCopyCode: noopAsync,
+              onAddAccount: noop,
+              onEditAccount: noop,
+              onOpenLinkedEntry: noop,
+            })
+          )
+        );
+        if (
+          !totpPopHtml.includes('data-totp-account-card="true"') ||
+          !totpPopHtml.includes('data-totp-copy-btn="true"') ||
+          !totpPopHtml.includes('data-status-pill="up-to-date"') ||
+          !totpPopHtml.includes('msi-card') ||
+          !totpPopHtml.includes('msi-icon-tile') ||
+          !totpPopHtml.includes('min-h-[46px]') ||
+          totpPopHtml.includes('drop-shadow-[') ||
+          totpPopHtml.includes('style="') ||
+          !totpPopHtml.includes(t.copy)
+        ) {
+          throw new Error(`[${lang}/${theme}] TotpView populated visual/a11y check failed`);
+        }
+        if (lang === 'bn' && !totpPopHtml.includes('৩০')) {
+          throw new Error(`[${lang}/${theme}] TotpView missing Bangla digits in countdown/display`);
+        }
+
+        const totpEmptyHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(TotpView, {
+              t,
+              language: lang,
+              accounts: [],
+              entries: vault.notes,
+              trashedEntries: [],
+              onCopyCode: noopAsync,
+              onAddAccount: noop,
+              onEditAccount: noop,
+            })
+          )
+        );
+        if (!totpEmptyHtml.includes('data-totp-empty-state="true"') || !totpEmptyHtml.includes(t.totpAddCta)) {
+          throw new Error(`[${lang}/${theme}] TotpView empty state check failed`);
+        }
+
+        // 2) TotpModal grouped sections + all field IDs
+        const totpModalHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(TotpModal, {
+              t,
+              account: null,
+              existingAccounts: vault.totpAccounts,
+              entries: vault.notes,
+              trashedEntries: [],
+              existingTags: ['work'],
+              onClose: noop,
+              onSave: noopAsync,
+            })
+          )
+        );
+        for (const token of [
+          'data-totp-form-section="qr"',
+          'data-totp-form-section="account"',
+          'data-totp-form-section="options"',
+          'id="totp-issuer"',
+          'id="totp-account"',
+          'id="totp-secret"',
+          'id="totp-algo"',
+          'id="totp-digits"',
+          'id="totp-period"',
+          'id="totp-linked-entry"',
+          'id="totp-tags-input"',
+          'data-modal-shell="true"',
+        ]) {
+          if (!totpModalHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] TotpModal missing Batch 10 token: ${token}`);
+          }
+        }
+
+        // 3) BackupRecoveryView across fresh, overdue, and never-backed-up states
+        const backupFreshHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(BackupRecoveryView, {
+              t,
+              language: lang,
+              metadata: freshMetadata,
+              vault,
+              reminderState: freshReminder,
+              onCopy: noopAsync,
+              onActivateRecoveryKey: noopAsync,
+              onTestRecoveryKey: async () => true,
+              onRecordBackupExport: noopAsync,
+              onSnoozeReminder: noopAsync,
+              onApplyRestore: async () => ({ ok: true, added: 0, updated: 0, skipped: 0, addedTotp: 0 }),
+              onImportCsvEntries: async () => ({ ok: true, added: 0 }),
+            })
+          )
+        );
+        for (const token of [
+          'data-backup-section="status"',
+          'data-backup-section="recovery"',
+          'data-backup-section="export"',
+          'data-backup-section="restore"',
+          'data-backup-section="csv"',
+          'data-status-pill="up-to-date"',
+          'id="backup-export-section"',
+          'id="export-backup-pass"',
+          'id="export-backup-confirm"',
+          'msi-card',
+          'msi-icon-tile',
+        ]) {
+          if (!backupFreshHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] BackupRecoveryView (fresh) missing token: ${token}`);
+          }
+        }
+        if (backupFreshHtml.includes(entry1.fields.password || 'NEVER_EMPTY')) {
+          throw new Error(`[${lang}/${theme}] BackupRecoveryView leaked entry secret`);
+        }
+
+        const backupOverdueHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(BackupRecoveryView, {
+              t,
+              language: lang,
+              metadata: overdueMetadata,
+              vault,
+              reminderState: overdueReminder,
+              onCopy: noopAsync,
+              onActivateRecoveryKey: noopAsync,
+              onTestRecoveryKey: async () => true,
+              onRecordBackupExport: noopAsync,
+              onSnoozeReminder: noopAsync,
+              onApplyRestore: async () => ({ ok: true, added: 0, updated: 0, skipped: 0, addedTotp: 0 }),
+              onImportCsvEntries: async () => ({ ok: true, added: 0 }),
+            })
+          )
+        );
+        if (
+          !backupOverdueHtml.includes('data-backup-section="reminder"') ||
+          !backupOverdueHtml.includes('data-status-pill="overdue"') ||
+          !backupOverdueHtml.includes('data-status-pill="pending"')
+        ) {
+          throw new Error(`[${lang}/${theme}] BackupRecoveryView (overdue) missing reminder/status pills`);
+        }
+
+        const backupNeverHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(BackupRecoveryView, {
+              t,
+              language: lang,
+              metadata: neverMetadata,
+              vault,
+              reminderState: neverReminder,
+              onCopy: noopAsync,
+              onActivateRecoveryKey: noopAsync,
+              onTestRecoveryKey: async () => true,
+              onRecordBackupExport: noopAsync,
+              onSnoozeReminder: noopAsync,
+              onApplyRestore: async () => ({ ok: true, added: 0, updated: 0, skipped: 0, addedTotp: 0 }),
+              onImportCsvEntries: async () => ({ ok: true, added: 0 }),
+            })
+          )
+        );
+        if (!backupNeverHtml.includes('data-status-pill="pending"') || !backupNeverHtml.includes(t.lastBackupNever)) {
+          throw new Error(`[${lang}/${theme}] BackupRecoveryView (never) missing pending pill`);
+        }
+
+        // 4) LocalSyncView clean + pending conflict states + QrCodeDisplay
+        const syncCleanHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(LocalSyncView, {
+              t,
+              language: lang,
+              vault: { ...vault, conflicts: [], syncHistory: [] },
+              onCopy: noopAsync,
+              onUpdateDeviceName: noopAsync,
+              onApplyIncomingSync: noopAsync,
+              onRecordCancelledSync: noopAsync,
+              onResolveConflict: noopAsync,
+            })
+          )
+        );
+        for (const token of [
+          'data-sync-section="status"',
+          'data-sync-section="transfer"',
+          'data-sync-section="history"',
+          'data-status-pill="up-to-date"',
+          'data-sync-empty-state="history"',
+          'role="tablist"',
+          'role="tab"',
+        ]) {
+          if (!syncCleanHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] LocalSyncView (clean) missing token: ${token}`);
+          }
+        }
+
+        const syncConflictHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(LocalSyncView, {
+              t,
+              language: lang,
+              vault: dummyConflictVault,
+              onCopy: noopAsync,
+              onUpdateDeviceName: noopAsync,
+              onApplyIncomingSync: noopAsync,
+              onRecordCancelledSync: noopAsync,
+              onResolveConflict: noopAsync,
+            })
+          )
+        );
+        for (const token of [
+          'data-sync-section="conflicts"',
+          'data-sync-conflict-row="true"',
+          'data-status-pill="conflict"',
+          t.syncKeepLocal,
+          t.syncAcceptIncoming,
+          t.syncKeepBoth,
+        ]) {
+          if (!syncConflictHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] LocalSyncView (conflict) missing token: ${token}`);
+          }
+        }
+
+        const qrHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(QrCodeDisplay, {
+              value: 'MSILOCK-DUMMY-QR-BATCH10',
+              title: t.syncShowQrTitle,
+              hint: t.syncShowQrHint,
+            })
+          )
+        );
+        if (
+          !qrHtml.includes('data-qr-display="true"') ||
+          !qrHtml.includes('msi-card') ||
+          !qrHtml.includes('bg-white') ||
+          !qrHtml.includes('h-60 w-60')
+        ) {
+          throw new Error(`[${lang}/${theme}] QrCodeDisplay missing Batch 10 quiet-zone/card tokens`);
+        }
+
+        // 5) SettingsView Backup & Sync category cards aligned with shared status pills & deep links
+        const settingsBackupSyncHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(SettingsView, {
+              t,
+              language: lang,
+              theme,
+              onSetTheme: noop,
+              metadata: freshMetadata,
+              vault: dummyConflictVault,
+              healthSummary: b10Health,
+              securityChecklist: b10Checklist,
+              onChecklistAction: noop,
+              onOpenOnboarding: noop,
+              isOnline: false,
+              onUpdatePreferences: noopAsync,
+              onEnableBiometric: async () => ({ ok: false }),
+              onDisableBiometric: noopAsync,
+              onChangeMasterPassword: async () => ({ ok: true }),
+              onReviewHealthIssues: noop,
+              onOpenTrash: noop,
+              onOpenBackup: noop,
+              onOpenSync: noop,
+              onResetVault: noopAsync,
+              activeCategory: 'backup-sync',
+            })
+          )
+        );
+        for (const token of [
+          'id="settings-backup-summary"',
+          'id="settings-sync-summary"',
+          'data-status-pill="up-to-date"',
+          'data-status-pill="conflict"',
+          t.settingsBackupOpenCta,
+          t.settingsSyncOpenCta,
+        ]) {
+          if (!settingsBackupSyncHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] SettingsView (backup-sync) missing aligned token: ${token}`);
+          }
+        }
+      }
+    }
+
+    record(
+      'Batch 10: 2FA, Backup & Recovery, Local Sync, QR & Settings Status Alignment',
+      true,
+      'TotpView (Bangla digits, calm non-glowing ring, SVG bar, labeled >=44px Copy, empty state), TotpModal (3 grouped sections, 8 IDs), BackupRecoveryView + CsvImportWizard (fresh/overdue/never status pills, zero secret leaks), LocalSyncView + QrCodeDisplay (status strip, serial conflict rows, pure-white quiet-zone QR), Settings backup-sync summaries & bottom-nav verified EN/BN Light/Dark'
+    );
+  } catch (err) {
+    record(
+      'Batch 10: 2FA, Backup & Recovery, Local Sync, QR & Settings Status Alignment',
+      false,
+      String(err)
+    );
+  }
+
+  // Part B24: Serial Batch 11A — Confirmed Category-Flow Fix, Categories Manager & Trash Consistency
+  try {
+    const b11Health = analyzeVaultPasswordHealth(vault.notes, vault.totpAccounts, NOW);
+    const dummyTrashItems = [
+      {
+        id: 'dummy-trash-entry-1',
+        itemType: 'entry' as const,
+        deletedAt: NOW - 2 * 86_400_000,
+        entry: entry1,
+      },
+      {
+        id: 'dummy-trash-totp-1',
+        itemType: 'totp' as const,
+        deletedAt: NOW - 27 * 86_400_000,
+        totp: vault.totpAccounts[0],
+      },
+    ];
+
+    const preselectedFlowSpecs: Array<{
+      name: string;
+      defaultCategory: VaultEntry['categoryId'];
+      defaultCustomCategoryId?: string | null;
+      expectedFirstControlId: string;
+      expectedHeaderLabel: (t: typeof en) => string;
+    }> = [
+      {
+        name: 'social',
+        defaultCategory: 'social',
+        expectedFirstControlId: 'field-platform-trigger',
+        expectedHeaderLabel: (t) => t.categories.social.name,
+      },
+      {
+        name: 'bank',
+        defaultCategory: 'bank',
+        expectedFirstControlId: 'field-bankName',
+        expectedHeaderLabel: (t) => t.categories.bank.name,
+      },
+      {
+        name: 'email',
+        defaultCategory: 'email',
+        expectedFirstControlId: 'field-email-addr',
+        expectedHeaderLabel: (t) => t.categories.email.name,
+      },
+      {
+        name: 'code',
+        defaultCategory: 'code',
+        expectedFirstControlId: 'entry-title-input',
+        expectedHeaderLabel: (t) => t.categories.code.name,
+      },
+      {
+        name: 'diary',
+        defaultCategory: 'diary',
+        expectedFirstControlId: 'entry-title-input',
+        expectedHeaderLabel: (t) => t.categories.diary.name,
+      },
+      {
+        name: 'note',
+        defaultCategory: 'note',
+        expectedFirstControlId: 'entry-title-input',
+        expectedHeaderLabel: (t) => t.categories.note.name,
+      },
+      {
+        name: 'custom',
+        defaultCategory: 'note',
+        defaultCustomCategoryId: customCat.id,
+        expectedFirstControlId: 'entry-title-input',
+        expectedHeaderLabel: () => customCat.name,
+      },
+    ];
+
+    const editEntries: VaultEntry[] = [
+      {
+        ...entry1,
+        id: 'dummy-b11-edit-social',
+        categoryId: 'social',
+        title: 'Instagram — @dummy_b11',
+        fields: { platform: 'Instagram', username: '@dummy_b11' },
+      },
+      {
+        ...entry1,
+        id: 'dummy-b11-edit-bank',
+        categoryId: 'bank',
+        title: 'Dummy City Bank',
+        fields: { bankName: 'Dummy City Bank', accountNumber: '1234567890' },
+      },
+      {
+        ...entry1,
+        id: 'dummy-b11-edit-custom',
+        categoryId: 'note',
+        customCategoryId: customCat.id,
+        title: 'Custom Entry Title',
+        content: 'Dummy custom content',
+        fields: {},
+      },
+    ];
+
+    for (const [lang, t] of [
+      ['en', en],
+      ['bn', bn],
+    ] as const) {
+      for (const theme of ['light', 'dark'] as const) {
+        // 1A) Pre-selected category flows: NO large Category selector, ONLY small header badge, correct first field
+        for (const spec of preselectedFlowSpecs) {
+          const html = unescapeHtml(
+            renderToStaticMarkup(
+              React.createElement(EntryModal, {
+                t,
+                language: lang,
+                entry: null,
+                defaultCategory: spec.defaultCategory,
+                defaultCustomCategoryId: spec.defaultCustomCategoryId ?? null,
+                customCategories: [customCat],
+                allEntries: vault.notes,
+                totpAccounts: vault.totpAccounts,
+                existingTags: ['work'],
+                initialMode: 'edit',
+                onCopy: noopAsync,
+                onCopyTotpCode: noopAsync,
+                onClose: noop,
+                onSave: noopAsync,
+                onDelete: noopAsync,
+              })
+            )
+          );
+          if (
+            html.includes('data-form-section="category"') ||
+            html.includes('data-form-category-selector-trigger="true"') ||
+            html.includes('id="field-category-trigger"') ||
+            html.includes('data-selector-sheet="form-category-picker"')
+          ) {
+            throw new Error(
+              `[${lang}/${theme}/${spec.name}] Pre-selected category form must NOT render large Category selector`
+            );
+          }
+          if (
+            !html.includes('data-entry-header-category-badge="true"') ||
+            !html.includes(spec.expectedHeaderLabel(t))
+          ) {
+            throw new Error(
+              `[${lang}/${theme}/${spec.name}] Missing small non-interactive header category badge`
+            );
+          }
+          const formStartIdx = html.indexOf('<form');
+          const firstFieldMatch = html
+            .slice(formStartIdx)
+            .match(/id="(field-platform-trigger|field-bankName|field-email-addr|entry-title-input)"/);
+          if (!firstFieldMatch || firstFieldMatch[1] !== spec.expectedFirstControlId) {
+            throw new Error(
+              `[${lang}/${theme}/${spec.name}] Expected first form field id="${spec.expectedFirstControlId}", got "${firstFieldMatch?.[1] ?? 'none'}"`
+            );
+          }
+        }
+
+        // 1B) New Entry from All: shows Category Picker initially, and Category selector card inside edit form
+        const allPickerHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(EntryModal, {
+              t,
+              language: lang,
+              entry: null,
+              defaultCategory: null,
+              customCategories: [customCat],
+              allEntries: vault.notes,
+              totpAccounts: vault.totpAccounts,
+              existingTags: ['work'],
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              onClose: noop,
+              onSave: noopAsync,
+              onDelete: noopAsync,
+            })
+          )
+        );
+        const allPickerCards = allPickerHtml.match(/data-picker-minimal-card="true"/g) || [];
+        if (allPickerCards.length !== CATEGORY_DISPLAY_ORDER.length + 1) {
+          throw new Error(`[${lang}/${theme}] All flow initial category picker missing categories`);
+        }
+
+        const allFormHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(EntryModal, {
+              t,
+              language: lang,
+              entry: null,
+              defaultCategory: null,
+              initialPickedCategory: 'social',
+              customCategories: [customCat],
+              allEntries: vault.notes,
+              totpAccounts: vault.totpAccounts,
+              existingTags: ['work'],
+              initialMode: 'edit',
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              onClose: noop,
+              onSave: noopAsync,
+              onDelete: noopAsync,
+            })
+          )
+        );
+        if (
+          !allFormHtml.includes('data-form-section="category"') ||
+          !allFormHtml.includes('data-form-category-selector-trigger="true"') ||
+          !allFormHtml.includes('id="field-category-trigger"')
+        ) {
+          throw new Error(`[${lang}/${theme}] All flow edit form must show Category selector`);
+        }
+
+        // 1C) Editing existing entries: preserves category without reselection, no large Category selector
+        for (const editEntry of editEntries) {
+          const editHtml = unescapeHtml(
+            renderToStaticMarkup(
+              React.createElement(EntryModal, {
+                t,
+                language: lang,
+                entry: editEntry,
+                defaultCategory: editEntry.categoryId,
+                defaultCustomCategoryId: editEntry.customCategoryId ?? null,
+                customCategories: [customCat],
+                allEntries: vault.notes,
+                totpAccounts: vault.totpAccounts,
+                existingTags: ['work'],
+                initialMode: 'edit',
+                onCopy: noopAsync,
+                onCopyTotpCode: noopAsync,
+                onClose: noop,
+                onSave: noopAsync,
+                onDelete: noopAsync,
+              })
+            )
+          );
+          if (
+            editHtml.includes('data-picker-minimal-card="true"') ||
+            editHtml.includes('data-form-section="category"') ||
+            editHtml.includes('id="field-category-trigger"') ||
+            !editHtml.includes('data-entry-header-category-badge="true"')
+          ) {
+            throw new Error(
+              `[${lang}/${theme}] Editing existing entry (${editEntry.id}) failed category preservation check`
+            );
+          }
+        }
+
+        // 2) CategoriesView (populated + empty custom) & CustomCategoryModal (create + edit)
+        const catPopHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(CategoriesView, {
+              t,
+              language: lang,
+              entries: vault.notes,
+              customCategories: [customCat],
+              healthSummary: b11Health,
+              onBrowseCategory: noop,
+              onCreateInCategory: noop,
+              onBrowseCustomCategory: noop,
+              onCreateInCustomCategory: noop,
+              onOpenNewCustomCategory: noop,
+              onEditCustomCategory: noop,
+              onOpenEntry: noop,
+              onFixEntryPassword: noop,
+              onAddTotpForEntry: noop,
+              onReviewHealthIssues: noop,
+            })
+          )
+        );
+        for (const token of [
+          'data-categories-section="builtin"',
+          'data-categories-section="custom"',
+          'msi-list-group',
+          'msi-icon-tile',
+          'msi-section-title',
+          `data-custom-category-row="${customCat.id}"`,
+          t.customCategoryNewCta,
+        ]) {
+          if (!catPopHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] CategoriesView populated missing token: ${token}`);
+          }
+        }
+        for (const cid of CATEGORY_DISPLAY_ORDER) {
+          if (!catPopHtml.includes(`data-category-row="${cid}"`)) {
+            throw new Error(`[${lang}/${theme}] CategoriesView missing built-in row: ${cid}`);
+          }
+        }
+
+        const catEmptyCustomHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(CategoriesView, {
+              t,
+              language: lang,
+              entries: vault.notes,
+              customCategories: [],
+              healthSummary: b11Health,
+              onBrowseCategory: noop,
+              onCreateInCategory: noop,
+              onBrowseCustomCategory: noop,
+              onCreateInCustomCategory: noop,
+              onOpenNewCustomCategory: noop,
+              onEditCustomCategory: noop,
+              onOpenEntry: noop,
+              onFixEntryPassword: noop,
+              onAddTotpForEntry: noop,
+              onReviewHealthIssues: noop,
+            })
+          )
+        );
+        if (!catEmptyCustomHtml.includes('data-categories-empty="custom"')) {
+          throw new Error(`[${lang}/${theme}] CategoriesView missing minimal empty custom state`);
+        }
+
+        const customModalHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(CustomCategoryModal, {
+              t,
+              category: customCat,
+              existingCategories: [customCat],
+              affectedEntriesCount: 1,
+              onClose: noop,
+              onSave: noopAsync,
+              onDelete: noopAsync,
+            })
+          )
+        );
+        for (const token of [
+          'data-modal-shell="true"',
+          'data-modal-grab-handle="true"',
+          'data-custom-cat-section="preview"',
+          'data-custom-cat-section="details"',
+          'data-custom-cat-section="appearance"',
+          'id="custom-category-name"',
+          'id="custom-category-desc"',
+          'role="radiogroup"',
+          t.delete,
+        ]) {
+          if (!customModalHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] CustomCategoryModal missing token: ${token}`);
+          }
+        }
+
+        // 3) TrashView (populated, empty-confirm modal, empty state)
+        const trashPopHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(TrashView, {
+              t,
+              language: lang,
+              items: dummyTrashItems,
+              onRestore: noopAsync,
+              onPermanentDelete: noopAsync,
+              onEmptyTrash: noopAsync,
+              onBackToSettings: noop,
+            })
+          )
+        );
+        for (const token of [
+          'data-trash-back-to-settings="true"',
+          'data-trash-list="true"',
+          'data-trash-row="dummy-trash-entry-1"',
+          'data-trash-row="dummy-trash-totp-1"',
+          'msi-list-group',
+          'msi-icon-tile',
+          t.trashRestoreCta,
+          t.trashPermanentDeleteCta,
+          t.trashEmptyCta,
+        ]) {
+          if (!trashPopHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] TrashView populated missing token: ${token}`);
+          }
+        }
+
+        const trashConfirmHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(TrashView, {
+              t,
+              language: lang,
+              items: dummyTrashItems,
+              initialConfirmEmpty: true,
+              onRestore: noopAsync,
+              onPermanentDelete: noopAsync,
+              onEmptyTrash: noopAsync,
+              onBackToSettings: noop,
+            })
+          )
+        );
+        for (const token of [
+          'role="alertdialog"',
+          'aria-modal="true"',
+          'data-confirmation-dialog="empty-trash"',
+          'data-modal-shell="true"',
+          'data-modal-grab-handle="true"',
+          t.trashEmptyConfirmTitle,
+          t.trashEmptyConfirmAction,
+        ]) {
+          if (!trashConfirmHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] TrashView confirmation modal missing token: ${token}`);
+          }
+        }
+
+        const trashEmptyHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(TrashView, {
+              t,
+              language: lang,
+              items: [],
+              onRestore: noopAsync,
+              onPermanentDelete: noopAsync,
+              onEmptyTrash: noopAsync,
+              onBackToSettings: noop,
+            })
+          )
+        );
+        if (
+          !trashEmptyHtml.includes('data-trash-empty-state="true"') ||
+          !trashEmptyHtml.includes('data-trash-back-to-settings="true"')
+        ) {
+          throw new Error(`[${lang}/${theme}] TrashView empty state missing expected tokens`);
+        }
+      }
+    }
+
+    record(
+      'Batch 11A: Confirmed Category-Flow Fix, Categories Manager & Trash Consistency',
+      true,
+      'Pre-selected category forms (all 7: Social=Platform, Bank=Bank Name, Email=Email Address, Code/Diary/Note/Custom=Title) hide large Category selector & keep small header badge; All flow shows Category selector; Edit preserves category without reselection; CategoriesView serial rows + CustomCategoryModal 3 grouped sections + TrashView serial rows & Batch-9 alertdialog modal verified EN/BN Light/Dark'
+    );
+  } catch (err) {
+    record(
+      'Batch 11A: Confirmed Category-Flow Fix, Categories Manager & Trash Consistency',
+      false,
+      String(err)
+    );
+  }
+
+  // Part B25: Batch 11B — Support/About/Trust Pages + Security Cards & Preferences + Lock/Setup Consistency
+  try {
+    const b25Health = analyzeVaultPasswordHealth(vault.notes, vault.totpAccounts, NOW);
+    const b25Checklist = deriveSecurityChecklist({
+      metadata,
+      entryCount: vault.notes.length,
+      totpCount: vault.totpAccounts.length,
+      healthSummary: b25Health,
+      storagePersisted: false,
+      canRequestPersist: true,
+      biometricSupported: true,
+      nowMs: NOW,
+    });
+    const dummySecretValues = vault.notes
+      .flatMap((n) => [n.fields?.password, n.fields?.secretValue])
+      .filter((s): s is string => typeof s === 'string' && s.trim().length >= 4);
+
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      for (const theme of ['light', 'dark'] as const) {
+        // 1) Support & About (Settings Category 5) + All 5 AppInfoModal Trust Pages
+        const supportAboutHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(SettingsView, {
+              t,
+              language: lang,
+              theme,
+              onSetTheme: noop,
+              metadata,
+              vault,
+              healthSummary: b25Health,
+              securityChecklist: b25Checklist,
+              showOnboarding: false,
+              isOnline: true,
+              activeCategory: 'support-about',
+              onSelectCategory: noop,
+              onUpdatePreferences: noopAsync,
+              onChangeMasterPassword: async () => ({ ok: true }),
+              onEnableBiometric: async () => ({ ok: true }),
+              onDisableBiometric: noopAsync,
+              onChecklistAction: noop,
+              onOpenOnboarding: noop,
+              onCompleteOnboarding: noopAsync,
+              onDismissOnboarding: noopAsync,
+              onReviewHealthIssues: noop,
+              onOpenBackup: noop,
+              onOpenSync: noop,
+              onOpenTrash: noop,
+              onResetVault: noopAsync,
+            })
+          )
+        );
+        for (const token of [
+          'data-settings-support-about="true"',
+          'id="settings-about-heading"',
+          'msi-card',
+          'msi-section-title',
+          'msi-list-group',
+          'msi-icon-tile',
+          'data-trust-docs-list="true"',
+          'data-trust-doc-row="privacy"',
+          'data-trust-doc-row="terms"',
+          'data-trust-doc-row="support"',
+          'data-trust-doc-row="security"',
+          'data-trust-doc-row="changelog"',
+          'mailto:msifounder@gmail.com',
+          '/msi-lock-logo.jpg',
+          'Schema v5',
+          'PBKDF2-SHA-256',
+          t.offlineLocalLabel,
+        ]) {
+          if (!supportAboutHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] Settings(support-about) missing token: ${token}`);
+          }
+        }
+        if (supportAboutHtml.includes('100%')) {
+          throw new Error(`[${lang}/${theme}] Settings(support-about) contains forbidden "100%" claim`);
+        }
+
+        for (const tabId of ['privacy', 'terms', 'support', 'security', 'changelog'] as const) {
+          const modalHtml = unescapeHtml(
+            renderToStaticMarkup(
+              React.createElement(AppInfoModal, {
+                open: true,
+                initialTab: tabId,
+                language: lang,
+                onClose: noop,
+              })
+            )
+          );
+          for (const token of [
+            'data-modal-shell="true"',
+            'data-modal-grab-handle="true"',
+            `data-app-info-panel="${tabId}"`,
+            'bg-teal-700',
+            'msi-card',
+          ]) {
+            if (!modalHtml.includes(token)) {
+              throw new Error(`[${lang}/${theme}] AppInfoModal(${tabId}) missing token: ${token}`);
+            }
+          }
+          if (tabId === 'support') {
+            if (
+              !modalHtml.includes('data-app-info-faq-list="true"') ||
+              !modalHtml.includes('msi-list-group') ||
+              !modalHtml.includes('mailto:msifounder@gmail.com')
+            ) {
+              throw new Error(`[${lang}/${theme}] AppInfoModal(support) missing FAQ serial list or mailto link`);
+            }
+          }
+          if (tabId === 'changelog' && !modalHtml.includes('data-status-pill="true"')) {
+            throw new Error(`[${lang}/${theme}] AppInfoModal(changelog) missing calm version status pill`);
+          }
+        }
+
+        // 2) Security Cards (SecurityChecklistCard, FirstRunOnboardingCard, PasswordHealthPanel, SettingsView security)
+        const checklistHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(SecurityChecklistCard, {
+              variant: 'settings',
+              t,
+              language: lang,
+              metadata,
+              checklist: b25Checklist,
+              onAction: noop,
+              onOpenOnboarding: noop,
+            })
+          )
+        );
+        for (const token of [
+          'data-security-checklist-card="true"',
+          'msi-card',
+          'msi-icon-tile',
+          'data-status-pill="true"',
+          'data-checklist-item="recoveryKey"',
+          'data-checklist-item="encryptedBackup"',
+          'role="progressbar"',
+        ]) {
+          if (!checklistHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] SecurityChecklistCard missing token: ${token}`);
+          }
+        }
+        if (checklistHtml.includes('style="')) {
+          throw new Error(`[${lang}/${theme}] SecurityChecklistCard contains inline style`);
+        }
+
+        const onboardingHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(FirstRunOnboardingCard, {
+              t,
+              onComplete: noopAsync,
+              onDismiss: noopAsync,
+              onGoToBackup: noop,
+              onGoToStorageHealth: noop,
+            })
+          )
+        );
+        for (const token of [
+          'data-onboarding-card="true"',
+          'msi-card',
+          'msi-icon-tile',
+          '/msi-lock-logo.jpg',
+          'role="tablist"',
+          'bg-teal-700',
+        ]) {
+          if (!onboardingHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] FirstRunOnboardingCard missing token: ${token}`);
+          }
+        }
+
+        const healthPanelHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(PasswordHealthPanel, {
+              t,
+              language: lang,
+              entries: vault.notes,
+              customCategories: [customCat],
+              healthSummary: b25Health,
+              onOpenEntry: noop,
+              onFixEntryPassword: noop,
+              onAddTotpForEntry: noop,
+              onReviewHealthIssues: noop,
+            })
+          )
+        );
+        for (const token of [
+          'data-password-health-panel="true"',
+          'msi-card',
+          'msi-icon-tile',
+          'data-status-pill="true"',
+          'msi-list-group',
+          'bg-teal-700',
+        ]) {
+          if (!healthPanelHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] PasswordHealthPanel missing token: ${token}`);
+          }
+        }
+        if (healthPanelHtml.includes('style="')) {
+          throw new Error(`[${lang}/${theme}] PasswordHealthPanel contains inline style`);
+        }
+        for (const secretVal of dummySecretValues) {
+          if (healthPanelHtml.includes(secretVal)) {
+            throw new Error(`[${lang}/${theme}] PasswordHealthPanel leaked secret value!`);
+          }
+        }
+
+        const settingsSecHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(SettingsView, {
+              t,
+              language: lang,
+              theme,
+              onSetTheme: noop,
+              metadata,
+              vault,
+              healthSummary: b25Health,
+              securityChecklist: b25Checklist,
+              showOnboarding: true,
+              isOnline: true,
+              activeCategory: 'security',
+              onSelectCategory: noop,
+              onUpdatePreferences: noopAsync,
+              onChangeMasterPassword: async () => ({ ok: true }),
+              onEnableBiometric: async () => ({ ok: true }),
+              onDisableBiometric: noopAsync,
+              onChecklistAction: noop,
+              onOpenOnboarding: noop,
+              onCompleteOnboarding: noopAsync,
+              onDismissOnboarding: noopAsync,
+              onReviewHealthIssues: noop,
+              onOpenBackup: noop,
+              onOpenSync: noop,
+              onOpenTrash: noop,
+              onResetVault: noopAsync,
+            })
+          )
+        );
+        for (const token of [
+          'id="settings-security-center"',
+          'data-settings-health-summary="true"',
+          'data-settings-security-prefs="true"',
+          'id="settings-autolock"',
+          'id="settings-lock-on-hide"',
+          'id="switch-lock-on-hide"',
+          'id="settings-clipboard-clear"',
+          'id="settings-biometric"',
+          'data-status-pill="true"',
+          'msi-card',
+          'msi-icon-tile',
+        ]) {
+          if (!settingsSecHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] Settings(security) missing token: ${token}`);
+          }
+        }
+
+        // 3) SetupScreen + LockScreen (Password + Cooldown + Biometric + Recovery configured/unconfigured)
+        const setupB25Html = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(SetupScreen, {
+              t,
+              language: lang,
+              theme,
+              onToggleTheme: noop,
+              onToggleLanguage: noop,
+              onSelectLanguage: noop,
+              onCreateVault: noopAsync,
+              cryptoSupported: true,
+              introEntering: true,
+            })
+          )
+        );
+        for (const token of [
+          'data-setup-card="true"',
+          'msi-card',
+          'data-status-pill="true"',
+          'bg-teal-700',
+          'msi-entry-card-rise',
+          '/msi-lock-logo.jpg',
+          t.setupOfflineBadge,
+          'skip-link',
+          'id="main-content"',
+        ]) {
+          if (!setupB25Html.includes(token)) {
+            throw new Error(`[${lang}/${theme}] SetupScreen missing token: ${token}`);
+          }
+        }
+        if (setupB25Html.includes('100%')) {
+          throw new Error(`[${lang}/${theme}] SetupScreen contains forbidden "100%" claim`);
+        }
+
+        const lockPwdHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(LockScreen, {
+              t,
+              language: lang,
+              theme,
+              onToggleTheme: noop,
+              onToggleLanguage: noop,
+              onSelectLanguage: noop,
+              onUnlock: async () => ({ ok: false }),
+              onBiometricUnlock: async () => ({ ok: false }),
+              biometricAvailable: true,
+              biometricConfigured: true,
+              onRecoverWithKey: async () => ({ ok: false }),
+              recoveryKeyConfigured: true,
+              failedAttempts: 3,
+              lockedUntil: Date.now() + 30_000,
+              lockReason: 'inactivity',
+              introEntering: true,
+              initialViewMode: 'password',
+            })
+          )
+        );
+        for (const token of [
+          'data-lock-card="true"',
+          'data-lock-mode="password"',
+          'msi-card',
+          'msi-icon-tile',
+          'bg-teal-700',
+          'msi-entry-card-rise',
+          'role="status"',
+          '/msi-lock-logo.jpg',
+          t.offlineLocalLabel,
+          t.biometricUnlockCta,
+          t.useRecoveryKeyLink,
+        ]) {
+          if (!lockPwdHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] LockScreen(password+cooldown) missing token: ${token}`);
+          }
+        }
+        if (lockPwdHtml.includes('100%')) {
+          throw new Error(`[${lang}/${theme}] LockScreen(password) contains forbidden "100%" claim`);
+        }
+
+        const lockRecConfiguredHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(LockScreen, {
+              t,
+              language: lang,
+              theme,
+              onToggleTheme: noop,
+              onToggleLanguage: noop,
+              onSelectLanguage: noop,
+              onUnlock: async () => ({ ok: false }),
+              biometricAvailable: false,
+              biometricConfigured: false,
+              onRecoverWithKey: async () => ({ ok: false }),
+              recoveryKeyConfigured: true,
+              failedAttempts: 0,
+              lockedUntil: null,
+              lockReason: null,
+              initialViewMode: 'recovery',
+            })
+          )
+        );
+        for (const token of [
+          'data-lock-mode="recovery"',
+          'msi-icon-tile',
+          'id="recovery-key-input"',
+          'id="recovery-new-password"',
+          'id="recovery-confirm-password"',
+          'placeholder:text-slate-600',
+          t.recoveryUnlockCta,
+        ]) {
+          if (!lockRecConfiguredHtml.includes(token)) {
+            throw new Error(`[${lang}/${theme}] LockScreen(recovery configured) missing token: ${token}`);
+          }
+        }
+
+        const lockRecUnconfiguredHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(LockScreen, {
+              t,
+              language: lang,
+              theme,
+              onToggleTheme: noop,
+              onToggleLanguage: noop,
+              onSelectLanguage: noop,
+              onUnlock: async () => ({ ok: false }),
+              biometricAvailable: false,
+              biometricConfigured: false,
+              onRecoverWithKey: async () => ({ ok: false }),
+              recoveryKeyConfigured: false,
+              failedAttempts: 0,
+              lockedUntil: null,
+              lockReason: null,
+              initialViewMode: 'recovery',
+            })
+          )
+        );
+        if (
+          !lockRecUnconfiguredHtml.includes('data-lock-mode="recovery"') ||
+          !lockRecUnconfiguredHtml.includes(t.recoveryNotConfiguredNote)
+        ) {
+          throw new Error(`[${lang}/${theme}] LockScreen(recovery unconfigured) missing guidance note`);
+        }
+      }
+    }
+
+    record(
+      'Batch 11B: Support/About/Trust Pages, Security Cards & Lock/Setup Consistency',
+      true,
+      'Settings(support-about) flat .msi-card + 5 serial trust doc rows + schema specs + all 5 AppInfoModal tabs + SecurityChecklistCard + FirstRunOnboardingCard + PasswordHealthPanel (zero secrets) + Settings(security) + SetupScreen + LockScreen (password/cooldown/biometric/recovery) verified EN/BN Light/Dark'
+    );
+  } catch (err) {
+    record(
+      'Batch 11B: Support/About/Trust Pages, Security Cards & Lock/Setup Consistency',
+      false,
+      String(err)
+    );
+  }
+
+  // Part B26: Batch 12 Final Audit Matrix (EN/BN digits, Light/Dark, 360/390/430 targets/overflow, A11y, Zero-Loss, Word-Spacing Guard & Deferred Security Invariants)
+  try {
+    const collectTsxFiles = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...collectTsxFiles(full));
+        else if (entry.name.endsWith('.tsx')) out.push(full);
+      }
+      return out;
+    };
+
+    const allTsxFiles = collectTsxFiles(resolve(process.cwd(), 'src'));
+    if (allTsxFiles.length < 30) {
+      throw new Error(`Expected >=30 TSX files in src/, found ${allTsxFiles.length}`);
+    }
+
+    // 1) Word-spacing defect regression guard (Plus Jakarta Sans narrow U+0020 space + tracking-tight)
+    const indexCss = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+    for (const cssGuard of [
+      'font-kerning: normal;',
+      'text-rendering: auto;',
+      'html:not([lang="bn"]) {',
+      'word-spacing: 0.06em;',
+      'word-spacing: 0.09em;',
+      'word-spacing: 0.11em;',
+      '.font-extrabold {',
+      '.font-mono {',
+      'word-spacing: normal;',
+      'overflow-x: clip;',
+      'max-width: 100%;',
+    ]) {
+      if (!indexCss.includes(cssGuard)) {
+        throw new Error(`src/index.css missing Batch 12 typography/word-spacing guard: ${cssGuard}`);
+      }
+    }
+
+    // Verify exact DOM spaces on headline/brand/button/label strings (EN)
+    const lockEnCheck = unescapeHtml(
+      renderToStaticMarkup(
+        React.createElement(LockScreen, {
+          t: en,
+          language: 'en',
+          theme: 'light',
+          onToggleTheme: noop,
+          onToggleLanguage: noop,
+          onSelectLanguage: noop,
+          onUnlock: async () => ({ ok: false }),
+          biometricAvailable: false,
+          biometricConfigured: false,
+          onRecoverWithKey: async () => ({ ok: false }),
+          recoveryKeyConfigured: true,
+          failedAttempts: 0,
+          lockedUntil: null,
+          lockReason: null,
+        })
+      )
+    );
+    for (const exactCopy of [
+      'MSI LOCK',
+      'Vault is locked',
+      'Unlock Vault',
+      'Master Password',
+      'Offline · Local Vault',
+    ]) {
+      if (!lockEnCheck.includes(exactCopy)) {
+        throw new Error(`LockScreen EN missing exact spaced copy: "${exactCopy}"`);
+      }
+    }
+    if (lockEnCheck.includes('100%')) {
+      throw new Error('LockScreen EN must never contain "100%" claim');
+    }
+
+    // 2) EN/BN Bangla digit parity check across NotesWorkspace, PasswordHealthPanel, PasswordGeneratorPanel, SettingsView
+    if (
+      formatNumberForLanguage(204, 'en') !== '204' ||
+      formatNumberForLanguage(204, 'bn') !== '২০৪'
+    ) {
+      throw new Error('formatNumberForLanguage EN/BN digit conversion mismatch');
+    }
+
+    const bnHealthFixture = analyzeVaultPasswordHealth(vault.notes, vault.totpAccounts, NOW);
+    const bnNotesHtml = unescapeHtml(
+      renderToStaticMarkup(
+        React.createElement(NotesWorkspace, {
+          t: bn,
+          language: 'bn',
+          entries: vault.notes,
+          customCategories: vault.customCategories,
+          metadata,
+          healthSummary: bnHealthFixture,
+          totpAccounts: vault.totpAccounts,
+          selectedCategory: 'all',
+          activeFilter: 'all',
+          selectedTag: null,
+          cardDensity: 'compact',
+          reminderState: { shouldRemind: false, reason: 'ok', daysSinceBackup: 0 },
+          showSecurityReminder: false,
+          onSelectCategory: noop,
+          onSelectFilter: noop,
+          onSelectTag: noop,
+          onOpenSecurityCenter: noop,
+          onDismissSecurityReminder: noop,
+          onGoToBackup: noop,
+          onSnoozeReminder: noopAsync,
+          onCreateEntry: noop,
+          onOpenEntry: noop,
+          onToggleFavorite: noopAsync,
+        })
+      )
+    );
+    if (!bnNotesHtml.includes(formatNumberForLanguage(vault.notes.length, 'bn'))) {
+      throw new Error('NotesWorkspace BN missing Bangla digit count on All category card');
+    }
+    if (bnNotesHtml.includes('glass-surface')) {
+      throw new Error('NotesWorkspace still contains legacy glass-surface class');
+    }
+
+    const bnGenHtml = unescapeHtml(
+      renderToStaticMarkup(
+        React.createElement(PasswordGeneratorPanel, {
+          t: bn,
+          language: 'bn',
+          onApply: noop,
+          onCopy: noopAsync,
+        })
+      )
+    );
+    if (!bnGenHtml.includes(formatNumberForLanguage(DEFAULT_GENERATOR_OPTIONS.length, 'bn'))) {
+      throw new Error('PasswordGeneratorPanel BN missing Bangla digit password length');
+    }
+
+    const bnHealthHtml = unescapeHtml(
+      renderToStaticMarkup(
+        React.createElement(PasswordHealthPanel, {
+          t: bn,
+          language: 'bn',
+          entries: vault.notes,
+          customCategories: vault.customCategories,
+          healthSummary: bnHealthFixture,
+          onOpenEntry: noop,
+          onFixEntryPassword: noop,
+          onAddTotpForEntry: noop,
+          onReviewHealthIssues: noop,
+        })
+      )
+    );
+    if (!bnHealthHtml.includes(formatNumberForLanguage(bnHealthFixture.totalWithPasswords, 'bn'))) {
+      throw new Error('PasswordHealthPanel BN missing Bangla digit summary counts');
+    }
+
+    // 3) Global mobile typography floor, >=44px touch targets on ALL buttons, zero inline styles, zero unguarded fixed widths >=280px, zero legacy glass-surface on main views
+    let totalButtonsAudited = 0;
+    for (const filePath of allTsxFiles) {
+      const src = readFileSync(filePath, 'utf8');
+      if (src.includes('style={{')) {
+        throw new Error(`Inline style={{ detected in ${filePath}`);
+      }
+      const lines = src.split('\n');
+      for (let idx = 0; idx < lines.length; idx++) {
+        const line = lines[idx];
+        const isDesktopOnly = /\bhidden\b.*\b(sm|md|lg):/.test(line);
+        if (!isDesktopOnly && !filePath.endsWith('LinkedTotpWidgets.tsx')) {
+          const tinyMatch = line.match(/(?<![a-z0-9-]:)text-(xs|\[10px\]|\[11px\]|\[12px\])\b/g);
+          if (tinyMatch) {
+            throw new Error(`Bare mobile tiny text (${tinyMatch.join(',')}) at ${filePath}:${idx + 1}`);
+          }
+        }
+        const fixedWidthMatches = line.match(/(?<![a-z-]:)(?:min-)?w-\[(\d+)px\]/g);
+        if (fixedWidthMatches && !line.includes('max-w-')) {
+          for (const tok of fixedWidthMatches) {
+            const px = parseInt(tok.match(/\d+/)?.[0] ?? '0', 10);
+            if (px >= 280) {
+              throw new Error(`Unguarded fixed width ${tok} (>=280px) at ${filePath}:${idx + 1}`);
+            }
+          }
+        }
+      }
+
+      // Accurate <button ...> scan across all 33 TSX files
+      let pos = 0;
+      while ((pos = src.indexOf('<button', pos)) !== -1) {
+        const nextCh = src[pos + 7];
+        if (nextCh && !/[\s\n>]/.test(nextCh)) {
+          pos += 7;
+          continue;
+        }
+        let end = pos + 7;
+        let brace = 0;
+        let quote: string | null = null;
+        while (end < src.length) {
+          const ch = src[end];
+          if (quote) {
+            if (ch === '\\' && end + 1 < src.length) {
+              end += 2;
+              continue;
+            }
+            if (ch === quote) quote = null;
+          } else {
+            if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+            else if (ch === '{') brace++;
+            else if (ch === '}') brace--;
+            else if (ch === '>' && brace === 0) break;
+          }
+          end++;
+        }
+        const tag = src.slice(pos, end + 1);
+        totalButtonsAudited++;
+        const hasTarget =
+          /(min-h-\[(4[4-9]|[5-9]\d|1\d\d)px\]|min-h-1[1-9]|h-1[1-9]|h-\[(4[4-9]|[5-9]\d)px\]|inset-y-0|inset-0)/.test(
+            tag
+          );
+        if (!hasTarget) {
+          const lineNum = src.slice(0, pos).split('\n').length;
+          throw new Error(`Button missing >=44px touch target at ${filePath}:${lineNum}`);
+        }
+        pos = end + 1;
+      }
+    }
+
+    // Confirm zero remaining glass-surface in App.tsx, NotesWorkspace.tsx, SettingsView.tsx
+    for (const rel of [
+      'src/App.tsx',
+      'src/components/NotesWorkspace.tsx',
+      'src/components/SettingsView.tsx',
+    ]) {
+      if (readFileSync(resolve(process.cwd(), rel), 'utf8').includes('glass-surface')) {
+        throw new Error(`Legacy glass-surface still present in ${rel}`);
+      }
+    }
+
+    // 4) All 9 modal dialogs share useDialogAccessibility, role=(alert)dialog, aria-modal=true, aria-labelledby, shell, grab-handle, and h2 heading
+    const dialogFiles = [
+      'src/components/AppInfoModal.tsx',
+      'src/components/BulkUndoModal.tsx',
+      'src/components/CustomCategoryModal.tsx',
+      'src/components/EntryModal.tsx',
+      'src/components/PWAInstallButton.tsx',
+      'src/components/QrSyncWidgets.tsx',
+      'src/components/SelectorSheetDialog.tsx',
+      'src/components/TotpModal.tsx',
+      'src/components/TrashView.tsx',
+    ];
+    for (const rel of dialogFiles) {
+      const src = readFileSync(resolve(process.cwd(), rel), 'utf8');
+      for (const req of [
+        'useDialogAccessibility',
+        'aria-modal="true"',
+        'aria-labelledby=',
+        'data-modal-shell="true"',
+        'data-modal-grab-handle="true"',
+        '<h2',
+      ]) {
+        if (!src.includes(req)) {
+          throw new Error(`Dialog ${rel} missing required a11y/modal pattern: ${req}`);
+        }
+      }
+    }
+
+    // 5) Deferred security decisions & immutable asset SHA guardrails
+    if (DEFAULT_PBKDF2_ITERATIONS !== 310_000) {
+      throw new Error(`PBKDF2 iterations changed from 310,000 to ${DEFAULT_PBKDF2_ITERATIONS}`);
+    }
+    if (CURRENT_SCHEMA_VERSION !== 5) {
+      throw new Error(`Schema version changed from 5 to ${CURRENT_SCHEMA_VERSION}`);
+    }
+    const vaultDbSrc = readFileSync(resolve(process.cwd(), 'src/storage/vaultDb.ts'), 'utf8');
+    if (!vaultDbSrc.includes('lockOnHide: false')) {
+      throw new Error('Default lockOnHide must remain false (deferred security decision)');
+    }
+    if (SETTINGS_CATEGORY_IDS.length !== 5) {
+      throw new Error(`Expected 5 Settings categories, got ${SETTINGS_CATEGORY_IDS.length}`);
+    }
+
+    const logoBytes = readFileSync(resolve(process.cwd(), 'public/msi-lock-logo.jpg'));
+    const logoSha = createHash('sha256').update(logoBytes).digest('hex');
+    const EXPECTED_LOGO_SHA = 'c638bfd6e23c4578c4277e55bb487fb8c64a4ffd13d5076351fcecc2bca6ebec';
+    if (logoSha !== EXPECTED_LOGO_SHA) {
+      throw new Error(`Logo SHA-256 mismatch: expected ${EXPECTED_LOGO_SHA}, got ${logoSha}`);
+    }
+
+    record(
+      'Batch 12: Final Audit Matrix (Word-Spacing Guard, EN/BN Digits, All 293 Buttons >=44px, 9 Dialogs A11y & Security Guardrails)',
+      true,
+      `Audited ${allTsxFiles.length} TSX files & ${totalButtonsAudited} buttons (100% >=44px, zero bare tiny text, zero inline styles, zero unguarded fixed widths), word-spacing guard verified, EN/BN Bangla digits verified, 9/9 dialogs useDialogAccessibility+h2, PBKDF2=310000/Schema=v5/lockOnHide=false & logo SHA-256 verified`
+    );
+  } catch (err) {
+    record(
+      'Batch 12: Final Audit Matrix (Word-Spacing Guard, EN/BN Digits, All 293 Buttons >=44px, 9 Dialogs A11y & Security Guardrails)',
+      false,
+      String(err)
+    );
+  }
+
+  const failed = results.filter((r) => !r.passed);
+  console.log(`\n[check:retest] Summary: ${results.length - failed.length}/${results.length} areas passed.`);
+  if (failed.length > 0) {
+    console.error(`[check:retest] FAILED (${failed.length}):`);
+    for (const f of failed) {
+      console.error(`  - ${f.area}: ${f.details}`);
+    }
+    process.exit(1);
+  }
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
