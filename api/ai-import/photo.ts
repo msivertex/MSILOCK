@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import {
   handlePhotoImportRequest,
   type PhotoImportPayload,
-} from '../../server/photoImportApi';
+} from '../_lib/photoImportCore.js';
 
 const MAX_RAW_JSON_BODY_BYTES = 8 * 1024 * 1024; // Accommodates up to 5 MB binary photo as base64 JSON
 

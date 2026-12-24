@@ -6322,6 +6322,8 @@ async function run() {
     }
     for (const sensitiveRel of [
       'server/photoImportApi.ts',
+      'api/_lib/photoImportCore.ts',
+      'api/_lib/photoImportShared.ts',
       'api/ai-import/photo.ts',
       'api/ai-import/status.ts',
       'src/security/googleVaultStorage.ts',
@@ -6330,6 +6332,31 @@ async function run() {
       const text = readFileSync(resolve(process.cwd(), sensitiveRel), 'utf8');
       if (/\bconsole\.(log|debug|info|warn|error)\b/.test(text)) {
         throw new Error(`Sensitive module must never log secrets/photos: ${sensitiveRel}`);
+      }
+    }
+
+    // Verify every relative import inside api/**/*.ts uses explicit .js extension for Vercel Node ESM
+    if (
+      typeof vercelPhotoStatusHandler !== 'function' ||
+      typeof vercelPhotoImportHandler !== 'function'
+    ) {
+      throw new Error('Vercel API handlers must export default functions');
+    }
+    for (const apiFile of [
+      'api/ai-import/status.ts',
+      'api/ai-import/photo.ts',
+      'api/_lib/photoImportCore.ts',
+      'api/_lib/photoImportShared.ts',
+    ]) {
+      const src = readFileSync(resolve(process.cwd(), apiFile), 'utf8');
+      const relImports = [...src.matchAll(/from\s+['"](\.[^'"]+)['"]/g)].map((m) => m[1]);
+      for (const spec of relImports) {
+        if (!spec.endsWith('.js')) {
+          throw new Error(`Vercel Node ESM requires explicit .js extension on relative import "${spec}" in ${apiFile}`);
+        }
+        if (spec.includes('../server/') || spec.includes('../src/')) {
+          throw new Error(`Vercel api/ module ${apiFile} must not import raw TS outside api/: ${spec}`);
+        }
       }
     }
 
@@ -6444,22 +6471,35 @@ async function run() {
       rewrites?: { source: string; destination: string }[];
     };
     const rewriteSource = vercelCfg.rewrites?.[0]?.source ?? '';
+    const rewriteRegex = new RegExp(`^${rewriteSource}$`);
     const globalHeaders = vercelCfg.headers?.find((h) => h.source === '/(.*)')?.headers ?? [];
     const vercelCsp = globalHeaders.find((h) => h.key === 'Content-Security-Policy')?.value ?? '';
     const vercelCoop = globalHeaders.find((h) => h.key === 'Cross-Origin-Opener-Policy')?.value ?? '';
+    const mustNotRewrite = [
+      '/api',
+      '/api/ai-import/status',
+      '/api/ai-import/photo',
+      '/assets/index-abc.js',
+      '/sw.js',
+      '/manifest.webmanifest',
+      '/msi-lock-logo.jpg',
+      '/robots.txt',
+      '/sitemap.xml',
+      '/google141a5a7b9b7796e9.html',
+    ];
+    const mustRewrite = ['/', '/settings', '/vault/entry'];
     if (
       vercelCfg.buildCommand !== 'npm run build' ||
       vercelCfg.outputDirectory !== 'dist' ||
       vercelCfg.framework !== 'vite' ||
-      !rewriteSource.includes('api/') ||
-      !rewriteSource.includes('robots\\.txt') ||
-      !rewriteSource.includes('sitemap\\.xml') ||
+      mustNotRewrite.some((p) => rewriteRegex.test(p)) ||
+      mustRewrite.some((p) => !rewriteRegex.test(p)) ||
       !vercelCsp.includes('https://identitytoolkit.googleapis.com') ||
       !vercelCsp.includes('https://firestore.googleapis.com') ||
       !vercelCsp.includes('https://accounts.google.com') ||
       vercelCoop !== 'same-origin-allow-popups'
     ) {
-      throw new Error('vercel.json missing required API rewrite exclusion, Firebase CSP hosts, or COOP allow-popups');
+      throw new Error('vercel.json rewrite swallowed /api/* or static asset, or missing Firebase CSP / COOP allow-popups');
     }
 
     const pkgJson = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as {

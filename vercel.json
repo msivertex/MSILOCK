@@ -79,7 +79,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|sw\\.js|workbox-.*\\.js|registerSW\\.js|manifest\\.webmanifest|msi-lock-logo\\.jpg|favicon-.*\\.png|apple-touch-icon\\.png|pwa-.*\\.png|robots\\.txt|sitemap\\.xml|google[a-z0-9]+\\.html).*)",
+      "source": "/((?!api(?:/|$)|assets/|sw\\.js|workbox-.*\\.js|registerSW\\.js|manifest\\.webmanifest|msi-lock-logo\\.jpg|favicon-.*\\.png|apple-touch-icon\\.png|pwa-.*\\.png|robots\\.txt|sitemap\\.xml|google[a-z0-9]+\\.html).*)",
       "destination": "/index.html"
     }
   ]

@@ -58,7 +58,7 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
+          navigateFallbackDenylist: [/^\/api(?:\/|$)/, /^\/__\//],
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,

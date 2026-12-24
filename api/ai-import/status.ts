@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { PHOTO_IMPORT_GEMINI_MODEL } from '../../server/photoImportApi';
+import { PHOTO_IMPORT_GEMINI_MODEL } from '../_lib/photoImportShared.js';
 
 export interface VercelStatusRequest extends IncomingMessage {
   method?: string;
