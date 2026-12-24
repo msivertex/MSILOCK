@@ -43,6 +43,30 @@ import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useTheme } from './hooks/useTheme';
 import { formatNumberForLanguage, getTranslations } from './i18n/translations';
 import {
+  consumePendingGoogleRedirect,
+  signInWithGoogleAccount,
+  signOutGoogleAccount,
+  subscribeToGoogleAuthState,
+  syncGoogleUserProfileMetadata,
+  testFirestoreConnection,
+  type GoogleAccountProfile,
+  type GoogleSignInErrorCode,
+} from './firebase';
+import {
+  canAccessNavSectionInAuthMode,
+  canAccessSettingsCategoryInAuthMode,
+  createIsolatedGoogleSessionState,
+  getAuthFeatureVisibility,
+  getGoogleAuthStatus,
+  isChecklistActionAllowedInAuthMode,
+  type AuthMode,
+  type GoogleSessionProfile,
+} from './security/authMode';
+import {
+  loadOrCreateEncryptedGoogleVault,
+  saveEncryptedGoogleVault,
+} from './security/googleVaultStorage';
+import {
   evaluateBackupReminder,
   planBackupMerge,
   type BackupMergePolicy,
@@ -175,6 +199,12 @@ export default function App() {
   const entryContainerRef = useRef<HTMLDivElement | null>(null);
   const openingSoundRef = useRef<OpeningSoundController | null>(null);
   const [screen, setScreen] = useState<VaultScreenState>('loading');
+  const [authMode, setAuthMode] = useState<AuthMode>('offline');
+  const [googleSession, setGoogleSession] = useState<GoogleSessionProfile | null>(null);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [googleError, setGoogleError] = useState<string | null>(null);
+  const googleAuthStatus = useMemo(() => getGoogleAuthStatus(), []);
+  const authVisibility = useMemo(() => getAuthFeatureVisibility(authMode), [authMode]);
   const [metadata, setMetadata] = useState<VaultMetadata | null>(null);
   const [language, setLanguage] = useState<AppLanguage>('en');
   const [lockReason, setLockReason] = useState<LockReason>(null);
@@ -236,6 +266,8 @@ export default function App() {
   const lastActivityAtRef = useRef<number>(Date.now());
   const lastKnownVaultUpdatedAtRef = useRef<number | null>(null);
   const screenRef = useRef<VaultScreenState>(screen);
+  const authModeRef = useRef<AuthMode>(authMode);
+  const activeGoogleUidRef = useRef<string | null>(null);
   const tabIdRef = useRef<string>(
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
@@ -257,6 +289,10 @@ export default function App() {
       setEntryCardRise(false);
     }
   }, [screen]);
+
+  useEffect(() => {
+    authModeRef.current = authMode;
+  }, [authMode]);
 
   // Keep entry screen strictly non-interactable/non-focusable while intro overlay is fading out
   useEffect(() => {
@@ -493,26 +529,170 @@ export default function App() {
     [clipboardClearSeconds, scheduleClipboardClear, showToast, t]
   );
 
-  // Boot: read non-secret metadata from IndexedDB
+  const mapGoogleError = useCallback(
+    (code: GoogleSignInErrorCode): string => {
+      switch (code) {
+        case 'popup_closed':
+          return t.googleErrorPopupClosed;
+        case 'popup_blocked':
+          return t.googleErrorPopupBlocked;
+        case 'unauthorized_domain':
+          return t.googleErrorUnauthorizedDomain;
+        case 'network_error':
+          return t.googleErrorNetwork;
+        case 'provider_not_enabled':
+        case 'not_configured':
+          return t.googleErrorProviderNotEnabled;
+        case 'sign_in_timeout':
+          return t.googleErrorTimeout;
+        default:
+          return t.googleErrorUnknown;
+      }
+    },
+    [t]
+  );
+
+  const activateGoogleAccountSession = useCallback(
+    async (profile: GoogleAccountProfile, announceToast = false) => {
+      // Idempotency guard when onAuthStateChanged and popup completion both fire for the same UID
+      if (
+        authModeRef.current === 'google' &&
+        screenRef.current === 'unlocked' &&
+        activeGoogleUidRef.current === profile.uid
+      ) {
+        setGoogleBusy(false);
+        setGoogleError(null);
+        return;
+      }
+
+      const sessionProfile: GoogleSessionProfile = {
+        uid: profile.uid,
+        displayName: profile.displayName || profile.email || t.googleModeBadgeLabel,
+        email: profile.email,
+        photoURL: profile.photoURL,
+        provider: 'google',
+        signedInAt: Date.now(),
+      };
+
+      const { vault: googleVault } = await loadOrCreateEncryptedGoogleVault(
+        profile.uid,
+        sessionProfile.displayName
+      );
+
+      // Strictly isolated: clear offline in-memory keys without touching offline IndexedDB
+      dataKeyRef.current = null;
+      masterKekRef.current = null;
+      sessionBioKeyRef.current = null;
+      activeGoogleUidRef.current = profile.uid;
+      setSessionBioArmed(false);
+      setBulkUndoModalOpen(false);
+      setBulkUndoRecord(null);
+      setStaleTabWarning(null);
+      setStorageErrorNotice(null);
+
+      const isolated = createIsolatedGoogleSessionState(
+        language,
+        sessionProfile,
+        Date.now(),
+        googleVault
+      );
+      setGoogleSession(isolated.profile);
+      setAuthMode('google');
+      setMetadata(isolated.metadata);
+      setVault(isolated.payload);
+      setActiveSection('notes');
+      setSettingsCategory(null);
+      setSettingsHasPendingAnchor(false);
+      setSelectedCategory('all');
+      setWorkspaceFilter('all');
+      setSelectedTag(null);
+      setLockReason(null);
+      setGoogleBusy(false);
+      setGoogleError(null);
+      setScreen('unlocked');
+
+      // Sync ONLY non-secret profile metadata to Firestore under strict owner-only rules
+      void syncGoogleUserProfileMetadata(profile).catch(() => {});
+
+      if (announceToast) {
+        showToast(t.googleSignedInToast(sessionProfile.email || sessionProfile.displayName));
+      }
+    },
+    [language, showToast, t]
+  );
+
+  const activateGoogleAccountSessionRef = useRef(activateGoogleAccountSession);
+  useEffect(() => {
+    activateGoogleAccountSessionRef.current = activateGoogleAccountSession;
+  }, [activateGoogleAccountSession]);
+
+  const handleContinueWithGoogle = useCallback(async () => {
+    if (googleBusy) return;
+    setGoogleBusy(true);
+    setGoogleError(null);
+    try {
+      const outcome = await signInWithGoogleAccount();
+      if (outcome.status === 'signed_in') {
+        await activateGoogleAccountSessionRef.current(outcome.profile, true);
+      } else if (outcome.status === 'error') {
+        setGoogleError(mapGoogleError(outcome.code));
+      }
+      // If status === 'redirecting', browser navigates and resumes via consumePendingGoogleRedirect
+    } catch {
+      setGoogleError(t.googleErrorUnknown);
+    } finally {
+      setGoogleBusy(false);
+    }
+  }, [googleBusy, mapGoogleError, t.googleErrorUnknown]);
+
+  // Boot: read non-secret offline metadata + test Firestore connectivity + restore persisted Google session
   useEffect(() => {
     let mounted = true;
+    void testFirestoreConnection();
+
     (async () => {
       try {
+        const redirectOutcome = await consumePendingGoogleRedirect();
+        if (!mounted) return;
+        if (redirectOutcome.status === 'signed_in') {
+          await activateGoogleAccountSessionRef.current(redirectOutcome.profile, true);
+          return;
+        }
+        if (redirectOutcome.status === 'error') {
+          setGoogleError(mapGoogleError(redirectOutcome.code));
+        }
+
         const [meta, enc] = await Promise.all([getVaultMetadata(), getEncryptedVault()]);
         if (!mounted) return;
         if (meta && enc) {
           setMetadata(meta);
           setLanguage(meta.preferences.language);
-          setScreen('locked');
+          setScreen((prev) => (prev === 'unlocked' ? prev : 'locked'));
         } else {
-          setScreen('setup');
+          setScreen((prev) => (prev === 'unlocked' ? prev : 'setup'));
         }
       } catch {
-        if (mounted) setScreen('setup');
+        if (mounted) {
+          setScreen((prev) => (prev === 'unlocked' ? prev : 'setup'));
+        }
       }
     })();
+
+    const unsubscribe = subscribeToGoogleAuthState((profile) => {
+      if (!mounted) return;
+      if (profile) {
+        // Only auto-restore / complete Google session if not currently unlocked in Offline mode
+        if (dataKeyRef.current === null) {
+          void activateGoogleAccountSessionRef.current(profile, false).catch(() => {
+            if (mounted) setGoogleBusy(false);
+          });
+        }
+      }
+    });
+
     return () => {
       mounted = false;
+      unsubscribe();
     };
   }, []);
 
@@ -584,9 +764,10 @@ export default function App() {
     }
   }, [lockVaultNow]);
 
-  // F-06 + F-01: Wipe unlocked plaintext, keys, and session biometric on pagehide
+  // F-06 + F-01: Wipe unlocked plaintext, keys, and session biometric on pagehide (Offline mode)
   useEffect(() => {
     const handlePageHide = () => {
+      if (authModeRef.current === 'google') return;
       lockVaultNow('hidden', { clearSessionBiometric: true });
     };
     window.addEventListener('pagehide', handlePageHide);
@@ -595,13 +776,14 @@ export default function App() {
     };
   }, [lockVaultNow]);
 
-  // F-10(c): Multi-tab concurrency protection via BroadcastChannel + focus/visibility freshness check
+  // F-10(c): Multi-tab concurrency protection via BroadcastChannel + focus/visibility freshness check (Offline mode)
   useEffect(() => {
     const checkFreshnessFromDb = async () => {
-      if (screenRef.current !== 'unlocked') return;
+      const getCurrentAuthMode = (): AuthMode => authModeRef.current;
+      if (screenRef.current !== 'unlocked' || getCurrentAuthMode() === 'google') return;
       try {
         const enc = await getEncryptedVault();
-        if (screenRef.current !== 'unlocked') return;
+        if (screenRef.current !== 'unlocked' || getCurrentAuthMode() === 'google') return;
         if (!enc) {
           lockVaultNow('manual');
           setMetadata(null);
@@ -627,6 +809,7 @@ export default function App() {
         channel.onmessage = (event: MessageEvent<VaultTabMessage>) => {
           const msg = event.data;
           if (!msg || typeof msg !== 'object' || msg.tabId === tabIdRef.current) return;
+          if (authModeRef.current === 'google') return;
 
           if (msg.type === 'vault_wiped') {
             lockVaultNow('manual');
@@ -689,7 +872,7 @@ export default function App() {
   const lockOnHide = metadata?.preferences.lockOnHide ?? DEFAULT_PREFERENCES.lockOnHide;
 
   useEffect(() => {
-    if (screen !== 'unlocked' || autoLockMinutes <= 0) return;
+    if (screen !== 'unlocked' || authMode === 'google' || autoLockMinutes <= 0) return;
 
     const timeoutMs = autoLockMinutes * 60 * 1000;
     lastActivityAtRef.current = Date.now();
@@ -758,11 +941,11 @@ export default function App() {
       window.removeEventListener('focus', handleResumeCheck);
       window.removeEventListener('pageshow', handleResumeCheck);
     };
-  }, [screen, autoLockMinutes, lockVaultNow]);
+  }, [screen, authMode, autoLockMinutes, lockVaultNow]);
 
-  // Lock when tab/app becomes hidden (visibilitychange) when lockOnHide preference is enabled
+  // Lock when tab/app becomes hidden (visibilitychange) when lockOnHide preference is enabled (Offline mode)
   useEffect(() => {
-    if (screen !== 'unlocked' || !lockOnHide) return;
+    if (screen !== 'unlocked' || authMode === 'google' || !lockOnHide) return;
 
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
@@ -772,7 +955,7 @@ export default function App() {
 
     document.addEventListener('visibilitychange', handleVisibility);
     return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, [screen, lockOnHide, lockVaultNow]);
+  }, [screen, authMode, lockOnHide, lockVaultNow]);
 
   // Select or toggle Bengali / English cleanly in all states
   const handleSelectLanguage = useCallback(
@@ -780,6 +963,16 @@ export default function App() {
       if (nextLang === language) return;
       setLanguage(nextLang);
       if (metadata) {
+        if (authMode === 'google') {
+          setMetadata({
+            ...metadata,
+            preferences: {
+              ...metadata.preferences,
+              language: nextLang,
+            },
+          });
+          return;
+        }
         try {
           const updated = await updateLanguagePreference(metadata, nextLang);
           setMetadata(updated);
@@ -788,7 +981,7 @@ export default function App() {
         }
       }
     },
-    [language, metadata]
+    [language, metadata, authMode]
   );
 
   const handleToggleLanguage = useCallback(async () => {
@@ -1673,6 +1866,34 @@ export default function App() {
       nextPayload: VaultPayload,
       metadataPatch?: Partial<VaultMetadata>
     ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (authMode === 'google' && googleSession?.uid && metadata) {
+        const now = Date.now();
+        const stamped: VaultPayload = {
+          ...nextPayload,
+          schemaVersion: CURRENT_SCHEMA_VERSION,
+          updatedAt: now,
+        };
+        try {
+          const { updatedAt } = await saveEncryptedGoogleVault(
+            googleSession.uid,
+            stamped,
+            metadata.createdAt
+          );
+          setStorageErrorNotice(null);
+          setMetadata({
+            ...metadata,
+            ...metadataPatch,
+            schemaVersion: CURRENT_SCHEMA_VERSION,
+            updatedAt,
+          });
+          setVault(stamped);
+          return { ok: true };
+        } catch (err) {
+          const msg = handleStorageWriteError(err);
+          return { ok: false, error: msg };
+        }
+      }
+
       const key = dataKeyRef.current;
       if (!key || !metadata) {
         lockVaultNow('manual');
@@ -1731,6 +1952,8 @@ export default function App() {
       }
     },
     [
+      authMode,
+      googleSession,
       metadata,
       staleTabWarning,
       lockVaultNow,
@@ -2336,6 +2559,66 @@ export default function App() {
     [vault, persistVaultPayload, showToast, t]
   );
 
+  // Offline-only AI Import Commit (reuses exact atomic encrypted save + bulk undo path)
+  const handleImportAiEntries = useCallback(
+    async (
+      entries: VaultEntry[]
+    ): Promise<{ ok: boolean; added: number; error?: string }> => {
+      if (authMode !== 'offline' || !vault || entries.length === 0) {
+        return { ok: false, added: 0, error: t.aiImportFailedError };
+      }
+      const nextPayload: VaultPayload = {
+        ...vault,
+        notes: [...entries, ...vault.notes],
+      };
+      const undoSnapshot = captureBulkUndoRecord('csv_import', vault, nextPayload);
+      const saved = await persistVaultPayload(nextPayload);
+      if (!saved.ok) {
+        return { ok: false, added: 0, error: saved.error || t.aiImportFailedError };
+      }
+      setBulkUndoModalOpen(false);
+      setBulkUndoRecord(undoSnapshot);
+      setBulkUndoClockNow(Date.now());
+      showToast(t.aiImportImportedToast(entries.length));
+      return { ok: true, added: entries.length };
+    },
+    [authMode, vault, persistVaultPayload, showToast, t]
+  );
+
+  // Strict Offline-vs-Google isolation: signing out / switching back signs out Firebase Auth,
+  // clears only in-memory Google session state, and reloads existing local offline metadata
+  // without ever modifying, merging, or deleting the offline vault.
+  const handleSignOutGoogleToOffline = useCallback(async () => {
+    try {
+      await signOutGoogleAccount();
+    } catch {
+      // Proceed cleanly to local offline mode even if network sign-out fails
+    }
+    activeGoogleUidRef.current = null;
+    setGoogleBusy(false);
+    setGoogleSession(null);
+    setGoogleError(null);
+    setAuthMode('offline');
+    setVault(null);
+    setActiveSection('notes');
+    setSettingsCategory(null);
+    setSettingsHasPendingAnchor(false);
+    try {
+      const [meta, enc] = await Promise.all([getVaultMetadata(), getEncryptedVault()]);
+      if (meta && enc) {
+        setMetadata(meta);
+        setLanguage(meta.preferences.language);
+        setScreen('locked');
+      } else {
+        setMetadata(null);
+        setScreen('setup');
+      }
+    } catch {
+      setScreen('setup');
+    }
+    showToast(t.googleSignOutToast);
+  }, [showToast, t.googleSignOutToast]);
+
   // Item 6: Atomic bounded undo for most recent CSV import or backup merge
   const handleConfirmBulkUndo = useCallback(
     async (allowOverwriteLaterEdits: boolean): Promise<{ ok: boolean; error?: string }> => {
@@ -2671,7 +2954,9 @@ export default function App() {
         preferences: nextPrefs,
       };
       try {
-        await saveVaultMetadata(nextMeta);
+        if (authMode !== 'google') {
+          await saveVaultMetadata(nextMeta);
+        }
         setMetadata(nextMeta);
         if (patch.language) {
           setLanguage(patch.language);
@@ -2683,7 +2968,7 @@ export default function App() {
         handleStorageWriteError(err);
       }
     },
-    [metadata, handleStorageWriteError]
+    [authMode, metadata, handleStorageWriteError]
   );
 
   const cardDensity: VaultCardDensity = metadata?.preferences.vaultCardDensity
@@ -2800,8 +3085,9 @@ export default function App() {
       storagePersisted: storageHealth?.persisted ?? null,
       canRequestPersist: storageHealth?.canRequestPersist ?? false,
       biometricSupported,
+      authMode,
     });
-  }, [metadata, vault, healthSummary, storageHealth, biometricSupported]);
+  }, [metadata, vault, healthSummary, storageHealth, biometricSupported, authMode]);
 
   const showOnboardingInSettings = useMemo(() => {
     if (!metadata || !vault) return false;
@@ -2904,10 +3190,13 @@ export default function App() {
 
   const openSettingsView = useCallback(
     (category: SettingsCategoryId | null = null, anchorId?: string) => {
-      setSettingsHasPendingAnchor(Boolean(anchorId));
-      setSettingsCategory(category);
+      const guardedCategory = canAccessSettingsCategoryInAuthMode(category, authMode)
+        ? category
+        : null;
+      setSettingsHasPendingAnchor(Boolean(anchorId && guardedCategory !== null));
+      setSettingsCategory(guardedCategory);
       setActiveSection('settings');
-      if (anchorId) {
+      if (anchorId && guardedCategory !== null) {
         scrollToElementAfterNav(anchorId);
         if (typeof window !== 'undefined') {
           window.setTimeout(() => {
@@ -2916,7 +3205,7 @@ export default function App() {
         }
       }
     },
-    [scrollToElementAfterNav]
+    [authMode, scrollToElementAfterNav]
   );
 
   const handleOpenSecurityCenter = useCallback(() => {
@@ -2930,6 +3219,9 @@ export default function App() {
 
   const handleChecklistAction = useCallback(
     (action: SecurityChecklistActionId) => {
+      if (!isChecklistActionAllowedInAuthMode(action, authMode)) {
+        return;
+      }
       switch (action) {
         case 'open-backup-recovery':
           setSettingsCategory(null);
@@ -2974,6 +3266,7 @@ export default function App() {
       }
     },
     [
+      authMode,
       handleRequestPersistentStorage,
       handleUpdatePreferences,
       openNewEntry,
@@ -3032,6 +3325,11 @@ export default function App() {
             onCreateVault={handleCreateVault}
             cryptoSupported={cryptoSupported}
             introEntering={entryCardRise}
+            onContinueWithGoogle={handleContinueWithGoogle}
+            googleAuthStatus={googleAuthStatus}
+            googleBusy={googleBusy}
+            googleError={googleError}
+            onClearGoogleError={() => setGoogleError(null)}
           />
         </div>
       );
@@ -3067,6 +3365,11 @@ export default function App() {
             lockReason={lockReason}
             introEntering={entryCardRise}
             suppressAutoFocus={introActive}
+            onContinueWithGoogle={handleContinueWithGoogle}
+            googleAuthStatus={googleAuthStatus}
+            googleBusy={googleBusy}
+            googleError={googleError}
+            onClearGoogleError={() => setGoogleError(null)}
           />
         </div>
       );
@@ -3080,7 +3383,7 @@ export default function App() {
     );
   }
 
-  const desktopNavItems: {
+  const allDesktopNavItems: {
     id: NavSection;
     label: string;
     icon: React.FC<{ className?: string }>;
@@ -3094,33 +3397,48 @@ export default function App() {
     { id: 'settings', label: t.navSettings, icon: Settings },
   ];
 
-  // 5 spacious primary tabs on mobile bottom bar; Trash & Settings stay 1-tap in top bar
+  // Google mode completely hides Backup (Export/Import/Recovery) and Sync (Sharing) nav items
+  const desktopNavItems = allDesktopNavItems.filter((item) =>
+    canAccessNavSectionInAuthMode(item.id, authMode)
+  );
+
+  // Spacious primary tabs on mobile bottom bar; Trash & Settings stay 1-tap in top bar
   const mobileNavItems = desktopNavItems.filter(
     (item) => item.id !== 'settings' && item.id !== 'trash'
   );
 
   const handleNavClick = (id: NavSection) => {
+    if (!canAccessNavSectionInAuthMode(id, authMode)) {
+      return;
+    }
     setSettingsCategory(null);
     setSettingsHasPendingAnchor(false);
     setActiveSection(id);
   };
+
+  const effectiveSection: NavSection = canAccessNavSectionInAuthMode(activeSection, authMode)
+    ? activeSection
+    : 'notes';
 
   return (
     <div className="liquid-canvas min-h-dvh w-full max-w-full overflow-x-clip text-slate-900 dark:text-slate-100 flex flex-col">
       <a href="#main-content" className="skip-link">
         {t.skipToMainContent}
       </a>
-      {/* Sticky Compact Top Header (Logo + MSI LOCK on left; compact Language globe, Settings, Lock Now on right) */}
+      {/* Sticky Compact Top Header (Logo + MSI LOCK on left; compact Language globe, Settings, Lock Now / Sign Out on right) */}
       <AppHeader
         t={t}
         language={language}
         onSelectLanguage={(nextLang) => void handleSelectLanguage(nextLang)}
         theme={theme}
         onToggleTheme={toggleTheme}
-        isSettingsActive={activeSection === 'settings'}
+        isSettingsActive={effectiveSection === 'settings'}
         onNavigateHome={() => handleNavClick('notes')}
         onOpenSettings={() => openSettingsView(null)}
         onLockNow={() => lockVaultNow('manual')}
+        authMode={authMode}
+        googleProfile={googleSession}
+        onSignOutGoogle={() => void handleSignOutGoogleToOffline()}
       />
 
       {/* Main Responsive Shell: Desktop Frosted Side Rail + Workspace */}
@@ -3200,8 +3518,11 @@ export default function App() {
           <div className="space-y-4 border-t border-slate-200/70 dark:border-white/10 pt-5">
             <PWAInstallButton t={t} />
             <div className="space-y-1 text-[13px] sm:text-xs font-medium text-slate-700 dark:text-slate-300 font-mono tabular-nums">
-              <p className="font-sans font-semibold text-teal-900 dark:text-teal-300">
-                {t.offlineLocalLabel}
+              <p
+                data-vault-mode-label="true"
+                className="font-sans font-semibold text-teal-900 dark:text-teal-300"
+              >
+                {authMode === 'google' ? t.googleLocalLabel : t.offlineLocalLabel}
               </p>
               <p>Schema v{metadata.schemaVersion} · AES-256-GCM</p>
             </div>
@@ -3215,8 +3536,11 @@ export default function App() {
           className="flex-1 min-w-0 max-w-full overflow-x-clip px-3 pt-2.5 pb-24 sm:px-6 sm:pt-5 lg:px-10 lg:py-8 focus:outline-none"
         >
           <div className="mx-auto w-full max-w-6xl min-w-0">
-            <p className="mb-2 text-[13px] font-semibold text-teal-900 dark:text-teal-300 md:hidden">
-              {t.offlineLocalLabel}
+            <p
+              data-vault-mode-label="true"
+              className="mb-2 text-[13px] font-semibold text-teal-900 dark:text-teal-300 md:hidden"
+            >
+              {authMode === 'google' ? t.googleLocalLabel : t.offlineLocalLabel}
             </p>
 
             {/* F-10(c): Multi-tab Stale Vault Protection Banner */}
@@ -3273,10 +3597,10 @@ export default function App() {
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  {storageErrorNotice.kind === 'quota' && (
+                  {storageErrorNotice.kind === 'quota' && authVisibility.showBackupNav && (
                     <button
                       type="button"
-                      onClick={() => setActiveSection('backup')}
+                      onClick={() => handleNavClick('backup')}
                       className="inline-flex min-h-[46px] sm:min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-red-700 dark:bg-red-500 px-4 sm:px-3.5 py-2 text-[14px] sm:text-xs font-semibold text-white dark:text-slate-950 transition-colors hover:bg-red-800 dark:hover:bg-red-400 whitespace-nowrap"
                     >
                       <HardDriveDownload className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" aria-hidden="true" />
@@ -3318,7 +3642,7 @@ export default function App() {
               );
             })()}
 
-            {activeSection === 'notes' ? (
+            {effectiveSection === 'notes' ? (
               <NotesWorkspace
                 t={t}
                 language={language}
@@ -3337,7 +3661,7 @@ export default function App() {
                 showSecurityReminder={showHomeSecurityReminder}
                 onOpenSecurityCenter={handleOpenSecurityCenter}
                 onDismissSecurityReminder={handleDismissHomeSecurityReminder}
-                onGoToBackup={() => setActiveSection('backup')}
+                onGoToBackup={() => handleNavClick('backup')}
                 onSnoozeReminder={handleSnoozeReminder}
                 onCreateEntry={openNewEntry}
                 onOpenEntry={(entry) => {
@@ -3348,8 +3672,9 @@ export default function App() {
                 onCopyTotpCode={handleCopyTotpCode}
                 cardDensity={cardDensity}
                 onChangeCardDensity={handleChangeCardDensity}
+                authMode={authMode}
               />
-            ) : activeSection === 'categories' ? (
+            ) : effectiveSection === 'categories' ? (
               <CategoriesView
                 t={t}
                 language={language}
@@ -3394,7 +3719,7 @@ export default function App() {
                   setActiveSection('notes');
                 }}
               />
-            ) : activeSection === 'totp' ? (
+            ) : effectiveSection === 'totp' ? (
               <TotpView
                 t={t}
                 language={language}
@@ -3414,7 +3739,7 @@ export default function App() {
                   openExistingEntry(entry, 'view', false);
                 }}
               />
-            ) : activeSection === 'backup' ? (
+            ) : effectiveSection === 'backup' && authVisibility.showBackupNav ? (
               <BackupRecoveryView
                 t={t}
                 language={language}
@@ -3428,8 +3753,11 @@ export default function App() {
                 onSnoozeReminder={handleSnoozeReminder}
                 onApplyRestore={handleApplyRestore}
                 onImportCsvEntries={handleImportCsvEntries}
+                onImportAiEntries={handleImportAiEntries}
+                customCategories={vault.customCategories ?? []}
+                authMode={authMode}
               />
-            ) : activeSection === 'sync' ? (
+            ) : effectiveSection === 'sync' && authVisibility.showSyncNav ? (
               <LocalSyncView
                 t={t}
                 language={language}
@@ -3440,8 +3768,9 @@ export default function App() {
                 onApplyIncomingSync={handleApplyIncomingSync}
                 onRecordCancelledSync={handleRecordCancelledSync}
                 onResolveConflict={handleResolveConflict}
+                authMode={authMode}
               />
-            ) : activeSection === 'trash' ? (
+            ) : effectiveSection === 'trash' ? (
               <TrashView
                 t={t}
                 language={language}
@@ -3451,7 +3780,7 @@ export default function App() {
                 onEmptyTrash={handleEmptyTrash}
                 onBackToSettings={() => openSettingsView('vault-data', 'settings-trash')}
               />
-            ) : activeSection === 'settings' && securityChecklist ? (
+            ) : effectiveSection === 'settings' && securityChecklist ? (
               <SettingsView
                 t={t}
                 language={language}
@@ -3486,17 +3815,14 @@ export default function App() {
                   scrollToElementAfterNav('password-health-heading');
                 }}
                 onOpenTrash={() => setActiveSection('trash')}
-                onOpenBackup={() => {
-                  setSettingsCategory(null);
-                  setActiveSection('backup');
-                }}
-                onOpenSync={() => {
-                  setSettingsCategory(null);
-                  setActiveSection('sync');
-                }}
+                onOpenBackup={() => handleNavClick('backup')}
+                onOpenSync={() => handleNavClick('sync')}
                 onResetVault={handleResetVault}
                 activeCategory={settingsCategory}
                 onSelectCategory={(next) => {
+                  if (!canAccessSettingsCategoryInAuthMode(next, authMode)) {
+                    return;
+                  }
                   setSettingsHasPendingAnchor(false);
                   setSettingsCategory(next);
                 }}
@@ -3507,6 +3833,10 @@ export default function App() {
                   editingCustomCategory !== undefined ||
                   bulkUndoModalOpen
                 }
+                authMode={authMode}
+                googleProfile={googleSession}
+                onSignOutGoogle={() => void handleSignOutGoogleToOffline()}
+                onSwitchToOffline={() => void handleSignOutGoogleToOffline()}
               />
             ) : null}
           </div>
@@ -3519,10 +3849,14 @@ export default function App() {
         data-mobile-bottom-nav="true"
         className="glass-bar safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/75 dark:border-white/10 lg:hidden"
       >
-        <div className="grid min-h-[70px] grid-cols-5 items-center py-1">
+        <div
+          className={`grid min-h-[70px] items-center py-1 ${
+            mobileNavItems.length === 3 ? 'grid-cols-3' : 'grid-cols-5'
+          }`}
+        >
           {mobileNavItems.map((item) => {
             const Icon = item.icon;
-            const highlighted = item.id === activeSection;
+            const highlighted = item.id === effectiveSection;
             const showAlertBadge =
               (item.id === 'sync' && pendingConflictsCount > 0) ||
               (item.id === 'backup' && reminderState.shouldRemind);

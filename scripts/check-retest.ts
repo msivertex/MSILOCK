@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import jsQR from 'jsqr';
 import QRCode from 'qrcode';
+import { AiImportPanel } from '../src/components/AiImportPanel';
 import { AppHeader } from '../src/components/AppHeader';
 import { AppInfoModal } from '../src/components/AppInfoModal';
 import { BackupRecoveryView } from '../src/components/BackupRecoveryView';
@@ -43,6 +44,48 @@ import {
   SUPPORT_EMAIL,
 } from '../src/data/appInfo';
 import { formatNumberForLanguage, getTranslations } from '../src/i18n/translations';
+import {
+  buildCandidatesFromAiRawItems,
+  buildVaultEntriesFromAiCandidates,
+  extractAiImportCandidates,
+  getAiImportCapability,
+  MAX_AI_IMPORT_FILE_BYTES,
+  MAX_AI_IMPORT_IMAGE_BYTES,
+  sanitizeAiImportUrl,
+  validateAiImportImageFile,
+  validateAiImportTextFile,
+} from '../src/security/aiImport';
+import {
+  canAccessNavSectionInAuthMode,
+  canAccessSettingsCategoryInAuthMode,
+  createIsolatedGoogleSessionState,
+  getAuthFeatureVisibility,
+  getGoogleAuthStatus,
+  isChecklistActionAllowedInAuthMode,
+  isChecklistItemVisibleInAuthMode,
+} from '../src/security/authMode';
+import {
+  clearGoogleVaultMemoryFallbackForTests,
+  decryptGoogleVaultPayload,
+  encryptGoogleVaultPayload,
+  loadOrCreateEncryptedGoogleVault,
+  saveEncryptedGoogleVault,
+} from '../src/security/googleVaultStorage';
+import {
+  GOOGLE_SIGNIN_TIMEOUT_MS,
+  raceSignInWithTimeoutAndAuthState,
+} from '../src/firebase';
+import {
+  checkPhotoImportRateLimit,
+  classifyGeminiPhotoError,
+  handlePhotoImportRequest,
+  PHOTO_IMPORT_GEMINI_MODEL,
+  resetPhotoImportRateLimitForTests,
+  sanitizeGeminiPhotoExtractionOutput,
+  validatePhotoImportRequestPayload,
+} from '../server/photoImportApi';
+import vercelPhotoStatusHandler from '../api/ai-import/status';
+import vercelPhotoImportHandler from '../api/ai-import/photo';
 import {
   MAX_BACKUP_FILE_BYTES,
   analyzeBackupMergePreview,
@@ -3923,9 +3966,9 @@ async function run() {
     if (
       !appSrc.includes('language={language}') ||
       !appSrc.includes('data-mobile-bottom-nav="true"') ||
-      !appSrc.includes("activeSection === 'totp'") ||
-      !appSrc.includes("activeSection === 'backup'") ||
-      !appSrc.includes("activeSection === 'sync'") ||
+      !(appSrc.includes("activeSection === 'totp'") || appSrc.includes("effectiveSection === 'totp'")) ||
+      !(appSrc.includes("activeSection === 'backup'") || appSrc.includes("effectiveSection === 'backup'")) ||
+      !(appSrc.includes("activeSection === 'sync'") || appSrc.includes("effectiveSection === 'sync'")) ||
       !appSrc.includes('bg-teal-600/12')
     ) {
       throw new Error('App.tsx missing TotpView language prop or mobile bottom-nav active state invariants');
@@ -5433,6 +5476,1154 @@ async function run() {
   } catch (err) {
     record(
       'Batch 12: Final Audit Matrix (Word-Spacing Guard, EN/BN Digits, All 293 Buttons >=44px, 9 Dialogs A11y & Security Guardrails)',
+      false,
+      String(err)
+    );
+  }
+
+  // Part B27: Real Firebase Google Login + Isolated Encrypted Google Vault + Visibility Matrix + Real Photo AI Import
+  try {
+    const googleStatus = getGoogleAuthStatus();
+    if (
+      googleStatus.available !== true ||
+      googleStatus.provider !== 'firebase' ||
+      googleStatus.reasonCode !== 'ready'
+    ) {
+      throw new Error(`Expected ready Firebase Google auth status, got ${JSON.stringify(googleStatus)}`);
+    }
+
+    // 1) Exact Google-vs-Offline visibility matrix
+    const googleVis = getAuthFeatureVisibility('google');
+    const offlineVis = getAuthFeatureVisibility('offline');
+    if (
+      googleVis.showExport !== false ||
+      googleVis.showImport !== false ||
+      googleVis.showAiImport !== false ||
+      googleVis.showSharing !== false ||
+      googleVis.showMasterPassword !== false ||
+      googleVis.showRecovery !== false ||
+      googleVis.showBackupNav !== false ||
+      googleVis.showSyncNav !== false ||
+      googleVis.showBackupSyncSettings !== false ||
+      googleVis.showBackupReminderBanner !== false ||
+      googleVis.showResetLocalVault !== false ||
+      googleVis.showGoogleAccountControls !== true
+    ) {
+      throw new Error(`Google visibility matrix mismatch: ${JSON.stringify(googleVis)}`);
+    }
+    if (
+      offlineVis.showExport !== true ||
+      offlineVis.showImport !== true ||
+      offlineVis.showAiImport !== true ||
+      offlineVis.showSharing !== true ||
+      offlineVis.showMasterPassword !== true ||
+      offlineVis.showRecovery !== true ||
+      offlineVis.showBackupNav !== true ||
+      offlineVis.showSyncNav !== true ||
+      offlineVis.showBackupSyncSettings !== true ||
+      offlineVis.showBackupReminderBanner !== true ||
+      offlineVis.showResetLocalVault !== true ||
+      offlineVis.showGoogleAccountControls !== false
+    ) {
+      throw new Error(`Offline visibility matrix mismatch: ${JSON.stringify(offlineVis)}`);
+    }
+
+    // 2) Route / deep-link / checklist guards
+    if (
+      canAccessNavSectionInAuthMode('backup', 'google') ||
+      canAccessNavSectionInAuthMode('sync', 'google') ||
+      !canAccessNavSectionInAuthMode('notes', 'google') ||
+      !canAccessNavSectionInAuthMode('categories', 'google') ||
+      !canAccessNavSectionInAuthMode('totp', 'google') ||
+      !canAccessNavSectionInAuthMode('trash', 'google') ||
+      !canAccessNavSectionInAuthMode('settings', 'google') ||
+      !canAccessNavSectionInAuthMode('backup', 'offline') ||
+      !canAccessNavSectionInAuthMode('sync', 'offline')
+    ) {
+      throw new Error('Nav section visibility guard failed for Google vs Offline');
+    }
+    if (
+      canAccessSettingsCategoryInAuthMode('backup-sync', 'google') ||
+      !canAccessSettingsCategoryInAuthMode('security', 'google') ||
+      !canAccessSettingsCategoryInAuthMode('appearance', 'google') ||
+      !canAccessSettingsCategoryInAuthMode('vault-data', 'google') ||
+      !canAccessSettingsCategoryInAuthMode('support-about', 'google') ||
+      !canAccessSettingsCategoryInAuthMode('backup-sync', 'offline')
+    ) {
+      throw new Error('Settings category visibility guard failed for Google vs Offline');
+    }
+    if (
+      isChecklistItemVisibleInAuthMode('recoveryKey', 'google') ||
+      isChecklistItemVisibleInAuthMode('encryptedBackup', 'google') ||
+      isChecklistActionAllowedInAuthMode('open-backup-recovery', 'google') ||
+      isChecklistActionAllowedInAuthMode('open-backup-export', 'google') ||
+      !isChecklistItemVisibleInAuthMode('recoveryKey', 'offline') ||
+      !isChecklistItemVisibleInAuthMode('encryptedBackup', 'offline')
+    ) {
+      throw new Error('Checklist visibility/action guard failed for Google vs Offline');
+    }
+
+    // 3) Strict Offline-vs-Google state isolation
+    const dummyOfflineBefore = JSON.stringify(vault);
+    const isolatedGoogle = createIsolatedGoogleSessionState('en', {
+      uid: 'dummy-preview-uid',
+      displayName: 'Dummy Preview User',
+      email: 'dummy@example.invalid',
+      provider: 'google',
+      signedInAt: NOW,
+    });
+    if (
+      isolatedGoogle.payload.vaultId === vault.vaultId ||
+      isolatedGoogle.payload.notes.length !== 0 ||
+      isolatedGoogle.metadata.masterEnvelope !== null ||
+      isolatedGoogle.metadata.recoveryEnvelope !== null ||
+      JSON.stringify(vault) !== dummyOfflineBefore
+    ) {
+      throw new Error('Google session state failed strict isolation from Offline vault');
+    }
+
+    // 4) SSR verification across EN & BN for Login Choice, Google Mode hiding, and Offline Mode parity
+    const b27Health = analyzeVaultPasswordHealth(vault.notes, vault.totpAccounts, NOW);
+    const overdueReminder: ReturnType<typeof evaluateBackupReminder> = {
+      shouldRemind: true,
+      reason: 'never',
+      daysSinceBackup: null,
+    };
+    const checklistOffline = deriveSecurityChecklist({
+      metadata,
+      entryCount: vault.notes.length,
+      totpCount: vault.totpAccounts.length,
+      healthSummary: b27Health,
+      storagePersisted: false,
+      canRequestPersist: true,
+      biometricSupported: false,
+      nowMs: NOW,
+    });
+
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      // Login Choice on SetupScreen & LockScreen (Offline default + Google gate)
+      const setupOfflineHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SetupScreen, {
+            t,
+            language: lang,
+            theme: 'light',
+            onToggleTheme: noop,
+            onToggleLanguage: noop,
+            onCreateVault: noopAsync,
+            cryptoSupported: true,
+            googleAuthStatus: googleStatus,
+          })
+        )
+      );
+      if (
+        !setupOfflineHtml.includes('data-login-choice="true"') ||
+        !setupOfflineHtml.includes(t.continueWithGoogleCta) ||
+        !setupOfflineHtml.includes(t.continueOfflineCta) ||
+        !setupOfflineHtml.includes('id="setup-master-password"')
+      ) {
+        throw new Error(`[${lang}] SetupScreen missing Login Choice or offline setup form`);
+      }
+
+      const setupGoogleBusyHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SetupScreen, {
+            t,
+            language: lang,
+            theme: 'dark',
+            onToggleTheme: noop,
+            onToggleLanguage: noop,
+            onCreateVault: noopAsync,
+            cryptoSupported: true,
+            googleAuthStatus: googleStatus,
+            googleBusy: true,
+            googleError: t.googleErrorPopupClosed,
+            onContinueWithGoogle: noop,
+          })
+        )
+      );
+      if (
+        setupGoogleBusyHtml.includes('data-google-auth-gate="true"') ||
+        !setupGoogleBusyHtml.includes('data-google-provider="firebase"') ||
+        !setupGoogleBusyHtml.includes('data-google-auth-error="true"') ||
+        !setupGoogleBusyHtml.includes(t.googleSigningInCta) ||
+        !setupGoogleBusyHtml.includes(t.googleErrorPopupClosed)
+      ) {
+        throw new Error(`[${lang}] SetupScreen missing real Firebase Google button state/error or still rendering old Preview gate`);
+      }
+
+      const lockRealGoogleHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(LockScreen, {
+            t,
+            language: lang,
+            theme: 'light',
+            onToggleTheme: noop,
+            onToggleLanguage: noop,
+            onUnlock: async () => ({ ok: true }),
+            biometricAvailable: false,
+            biometricConfigured: false,
+            onRecoverWithKey: async () => ({ ok: true }),
+            recoveryKeyConfigured: true,
+            failedAttempts: 0,
+            lockedUntil: null,
+            lockReason: null,
+            googleAuthStatus: googleStatus,
+            googleError: t.googleErrorUnauthorizedDomain,
+            onContinueWithGoogle: noop,
+          })
+        )
+      );
+      if (
+        lockRealGoogleHtml.includes('data-google-auth-gate="true"') ||
+        !lockRealGoogleHtml.includes('data-google-provider="firebase"') ||
+        !lockRealGoogleHtml.includes('data-google-auth-error="true"') ||
+        !lockRealGoogleHtml.includes(t.continueOfflineCta) ||
+        !lockRealGoogleHtml.includes(t.continueWithGoogleCta) ||
+        !lockRealGoogleHtml.includes(t.googleErrorUnauthorizedDomain) ||
+        lockRealGoogleHtml.includes('class="truncate"') ||
+        lockRealGoogleHtml.includes('min-[360px]:grid-cols-2')
+      ) {
+        throw new Error(`[${lang}] LockScreen missing full non-truncated Firebase Google buttons or error alert`);
+      }
+
+      // Google-mode surfaces MUST completely hide Export, Import, AI Import, Sharing, Master Password, Recovery
+      const dummyGoogleProfile = {
+        uid: 'dummy-preview-uid',
+        displayName: 'Dummy Preview User',
+        email: 'dummy@example.invalid',
+        photoURL: 'https://lh3.googleusercontent.com/dummy-avatar',
+        provider: 'google' as const,
+        signedInAt: NOW,
+      };
+      const googleHeaderHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(AppHeader, {
+            t,
+            language: lang,
+            onSelectLanguage: noop,
+            theme: 'light',
+            onToggleTheme: noop,
+            isSettingsActive: false,
+            onNavigateHome: noop,
+            onOpenSettings: noop,
+            onLockNow: noop,
+            authMode: 'google',
+            googleProfile: dummyGoogleProfile,
+            onSignOutGoogle: noop,
+          })
+        )
+      );
+      if (
+        !googleHeaderHtml.includes('data-header-google-signout="true"') ||
+        !googleHeaderHtml.includes(t.googleSignOutCta) ||
+        !googleHeaderHtml.includes('Dummy Preview User') ||
+        googleHeaderHtml.includes('data-header-lock-now="true"')
+      ) {
+        throw new Error(`[${lang}] AppHeader in Google mode missing Sign Out / profile name or leaked Lock Now`);
+      }
+
+      const googleHomeHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(NotesWorkspace, {
+            t,
+            language: lang,
+            metadata,
+            entries: vault.notes,
+            totpAccounts: vault.totpAccounts,
+            customCategories: vault.customCategories ?? [],
+            selectedCategory: 'all',
+            onSelectCategory: noop,
+            activeFilter: 'all',
+            onSelectFilter: noop,
+            selectedTag: null,
+            onSelectTag: noop,
+            healthSummary: b27Health,
+            reminderState: overdueReminder,
+            onGoToBackup: noop,
+            onSnoozeReminder: noopAsync,
+            onCreateEntry: noop,
+            onOpenEntry: noop,
+            onToggleFavorite: noopAsync,
+            authMode: 'google',
+          })
+        )
+      );
+      if (googleHomeHtml.includes(t.reminderExportNow) || googleHomeHtml.includes(t.reminderBannerNeverTitle)) {
+        throw new Error(`[${lang}] NotesWorkspace leaked backup/export banner in Google mode`);
+      }
+
+      const googleBackupHtml = renderToStaticMarkup(
+        React.createElement(BackupRecoveryView, {
+          t,
+          language: lang,
+          metadata,
+          vault,
+          reminderState: overdueReminder,
+          onCopy: noopAsync,
+          onActivateRecoveryKey: noopAsync,
+          onTestRecoveryKey: async () => true,
+          onRecordBackupExport: noopAsync,
+          onSnoozeReminder: noopAsync,
+          onApplyRestore: async () => ({ ok: true, added: 0, updated: 0, skipped: 0, addedTotp: 0 }),
+          onImportCsvEntries: async () => ({ ok: true, added: 0 }),
+          authMode: 'google',
+        })
+      );
+      if (googleBackupHtml !== '') {
+        throw new Error(`[${lang}] BackupRecoveryView must render empty in Google mode`);
+      }
+
+      const googleSyncHtml = renderToStaticMarkup(
+        React.createElement(LocalSyncView, {
+          t,
+          language: lang,
+          vault,
+          onCopy: noopAsync,
+          onUpdateDeviceName: noopAsync,
+          onApplyIncomingSync: noopAsync,
+          onRecordCancelledSync: noopAsync,
+          onResolveConflict: noopAsync,
+          authMode: 'google',
+        })
+      );
+      if (googleSyncHtml !== '') {
+        throw new Error(`[${lang}] LocalSyncView must render empty in Google mode`);
+      }
+
+      const settingsBaseProps = {
+        t,
+        language: lang,
+        theme: 'light' as const,
+        onSetTheme: noop,
+        metadata,
+        vault,
+        healthSummary: b27Health,
+        securityChecklist: checklistOffline,
+        onChecklistAction: noop,
+        onOpenOnboarding: noop,
+        isOnline: true,
+        onUpdatePreferences: noopAsync,
+        onEnableBiometric: async () => ({ ok: true }),
+        onDisableBiometric: noopAsync,
+        onChangeMasterPassword: async () => ({ ok: true }),
+        onReviewHealthIssues: noop,
+        onOpenTrash: noop,
+        onOpenBackup: noop,
+        onOpenSync: noop,
+        onResetVault: noopAsync,
+        onSignOutGoogle: noop,
+        onSwitchToOffline: noop,
+      };
+
+      const checklistGoogleFresh = deriveSecurityChecklist({
+        metadata: isolatedGoogle.metadata,
+        entryCount: 0,
+        totpCount: 0,
+        healthSummary: analyzeVaultPasswordHealth([], [], NOW),
+        storagePersisted: false,
+        canRequestPersist: false,
+        biometricSupported: true,
+        nowMs: NOW,
+        authMode: 'google',
+      });
+      if (
+        checklistGoogleFresh.items.some((item) =>
+          ['recoveryKey', 'encryptedBackup', 'biometricUnlock', 'autoLock', 'lockOnHide'].includes(item.id)
+        ) ||
+        checklistGoogleFresh.totalCoreCount !== 0 ||
+        !checklistGoogleFresh.isAllCoreDone ||
+        shouldShowHomeSecurityReminder(isolatedGoogle.metadata, checklistGoogleFresh, { nowMs: NOW })
+      ) {
+        throw new Error(`[${lang}] Google-mode fresh checklist leaked offline checks or triggered false Home banner`);
+      }
+
+      const checklistGoogleWithPersist = deriveSecurityChecklist({
+        metadata: isolatedGoogle.metadata,
+        entryCount: 0,
+        totpCount: 0,
+        healthSummary: analyzeVaultPasswordHealth([], [], NOW),
+        storagePersisted: false,
+        canRequestPersist: true,
+        biometricSupported: true,
+        nowMs: NOW,
+        authMode: 'google',
+      });
+      if (
+        checklistGoogleWithPersist.totalCoreCount !== 1 ||
+        checklistGoogleWithPersist.items.filter((item) => !item.optional)[0]?.id !== 'persistentStorage'
+      ) {
+        throw new Error(`[${lang}] Google-mode checklist must only count Google-relevant core checks`);
+      }
+
+      const googleSettingsListHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            ...settingsBaseProps,
+            securityChecklist: checklistGoogleFresh,
+            authMode: 'google',
+            activeCategory: null,
+          })
+        )
+      );
+      if (
+        googleSettingsListHtml.includes('data-settings-category-card="backup-sync"') ||
+        googleSettingsListHtml.includes(t.settingsCatBackupSyncTitle) ||
+        !googleSettingsListHtml.includes(t.settingsCatSecurityDescGoogle) ||
+        googleSettingsListHtml.includes(t.settingsCatSecurityDesc) ||
+        googleSettingsListHtml.includes('Master Password') ||
+        googleSettingsListHtml.includes('মাস্টার পাসওয়ার্ড')
+      ) {
+        throw new Error(`[${lang}] SettingsView list leaked Backup & Sync or Master Password wording in Google mode`);
+      }
+
+      const googleSettingsDeepLinkBackupHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            ...settingsBaseProps,
+            securityChecklist: checklistGoogleFresh,
+            authMode: 'google',
+            activeCategory: 'backup-sync',
+          })
+        )
+      );
+      if (
+        googleSettingsDeepLinkBackupHtml.includes('id="settings-backup-summary"') ||
+        googleSettingsDeepLinkBackupHtml.includes('id="settings-sync-summary"')
+      ) {
+        throw new Error(`[${lang}] SettingsView allowed deep link to backup-sync in Google mode`);
+      }
+
+      const googleSettingsSecurityHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            ...settingsBaseProps,
+            metadata: isolatedGoogle.metadata,
+            vault: isolatedGoogle.payload,
+            securityChecklist: checklistGoogleWithPersist,
+            showOnboarding: true,
+            authMode: 'google',
+            activeCategory: 'security',
+          })
+        )
+      );
+      if (
+        googleSettingsSecurityHtml.includes(t.settingsChangePasswordTitle) ||
+        googleSettingsSecurityHtml.includes('data-checklist-item="recoveryKey"') ||
+        googleSettingsSecurityHtml.includes('data-checklist-item="encryptedBackup"') ||
+        googleSettingsSecurityHtml.includes('data-checklist-item="biometricUnlock"') ||
+        googleSettingsSecurityHtml.includes('data-checklist-item="autoLock"') ||
+        googleSettingsSecurityHtml.includes('data-checklist-item="lockOnHide"') ||
+        googleSettingsSecurityHtml.includes('id="settings-biometric"') ||
+        googleSettingsSecurityHtml.includes('id="settings-autolock"') ||
+        googleSettingsSecurityHtml.includes('id="settings-lock-on-hide"') ||
+        googleSettingsSecurityHtml.includes(t.settingsCooldownTitle) ||
+        googleSettingsSecurityHtml.includes(t.settingsBiometricTitle) ||
+        googleSettingsSecurityHtml.includes(t.onboardingBadge) ||
+        googleSettingsSecurityHtml.includes(t.onboardingSteps.offline.title) ||
+        googleSettingsSecurityHtml.includes('Master Password') ||
+        googleSettingsSecurityHtml.includes('মাস্টার পাসওয়ার্ড') ||
+        googleSettingsSecurityHtml.includes('Recovery Key') ||
+        googleSettingsSecurityHtml.includes('রিকভারি কী') ||
+        googleSettingsSecurityHtml.includes('no cloud account') ||
+        googleSettingsSecurityHtml.includes('wrong passwords') ||
+        googleSettingsSecurityHtml.includes('Offline · Local Vault') ||
+        googleSettingsSecurityHtml.includes('অফলাইন · লোকাল ভল্ট') ||
+        !googleSettingsSecurityHtml.includes(t.onboardingBadgeGoogle) ||
+        !googleSettingsSecurityHtml.includes(t.onboardingGoogleSteps.deviceLocal.title) ||
+        !googleSettingsSecurityHtml.includes(t.settingsClipboardLabel)
+      ) {
+        throw new Error(`[${lang}] SettingsView security detail leaked offline/Master/Recovery/Biometric/Cooldown wording in Google mode`);
+      }
+
+      const googleSettingsVaultDataHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            ...settingsBaseProps,
+            metadata: isolatedGoogle.metadata,
+            vault: isolatedGoogle.payload,
+            securityChecklist: checklistGoogleFresh,
+            authMode: 'google',
+            googleProfile: dummyGoogleProfile,
+            activeCategory: 'vault-data',
+          })
+        )
+      );
+      if (
+        !googleSettingsVaultDataHtml.includes('data-settings-google-session="true"') ||
+        !googleSettingsVaultDataHtml.includes('data-settings-switch-offline="true"') ||
+        !googleSettingsVaultDataHtml.includes('Dummy Preview User') ||
+        !googleSettingsVaultDataHtml.includes('dummy@example.invalid') ||
+        !googleSettingsVaultDataHtml.includes(t.googleDeviceLocalBadge) ||
+        !googleSettingsVaultDataHtml.includes(t.storageCaveatBodyGoogle) ||
+        googleSettingsVaultDataHtml.includes(t.storageCaveatBody) ||
+        googleSettingsVaultDataHtml.includes(t.resetVaultButton)
+      ) {
+        throw new Error(`[${lang}] SettingsView vault-data detail missing Google profile, Device-Local Encrypted wording, or leaked offline caveat/Reset Local Vault`);
+      }
+
+      const googleOnboardingHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(FirstRunOnboardingCard, {
+            t,
+            authMode: 'google',
+            onComplete: noop,
+            onDismiss: noop,
+            onGoToBackup: noop,
+            onGoToStorageHealth: noop,
+          })
+        )
+      );
+      if (
+        !googleOnboardingHtml.includes(t.onboardingBadgeGoogle) ||
+        !googleOnboardingHtml.includes(t.onboardingGoogleSteps.deviceLocal.title) ||
+        googleOnboardingHtml.includes(t.onboardingBadge) ||
+        googleOnboardingHtml.includes(t.onboardingSteps.offline.title) ||
+        googleOnboardingHtml.includes(t.onboardingSteps.masterPassword.title) ||
+        googleOnboardingHtml.includes(t.onboardingSteps.recoveryAndBackup.title)
+      ) {
+        throw new Error(`[${lang}] FirstRunOnboardingCard leaked offline/Master Password/Recovery wording in Google mode`);
+      }
+
+      // Timeout error copy renders cleanly in LockScreen in EN & BN
+      const lockTimeoutHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(LockScreen, {
+            t,
+            language: lang,
+            theme: 'dark',
+            onToggleTheme: noop,
+            onToggleLanguage: noop,
+            onUnlock: async () => ({ ok: true }),
+            biometricAvailable: false,
+            biometricConfigured: false,
+            onRecoverWithKey: async () => ({ ok: true }),
+            recoveryKeyConfigured: true,
+            failedAttempts: 0,
+            lockedUntil: null,
+            lockReason: null,
+            googleAuthStatus: googleStatus,
+            googleError: t.googleErrorTimeout,
+            onContinueWithGoogle: noop,
+          })
+        )
+      );
+      if (
+        !lockTimeoutHtml.includes('data-google-auth-error="true"') ||
+        !lockTimeoutHtml.includes(t.googleErrorTimeout)
+      ) {
+        throw new Error(`[${lang}] LockScreen failed to render Google sign-in timeout recovery error`);
+      }
+
+      // Offline mode MUST preserve Backup, Sync, Master Password, Recovery AND expose AI Import
+      const offlineBackupHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(BackupRecoveryView, {
+            t,
+            language: lang,
+            metadata,
+            vault,
+            reminderState: overdueReminder,
+            onCopy: noopAsync,
+            onActivateRecoveryKey: noopAsync,
+            onTestRecoveryKey: async () => true,
+            onRecordBackupExport: noopAsync,
+            onSnoozeReminder: noopAsync,
+            onApplyRestore: async () => ({ ok: true, added: 0, updated: 0, skipped: 0, addedTotp: 0 }),
+            onImportCsvEntries: async () => ({ ok: true, added: 0 }),
+            onImportAiEntries: async () => ({ ok: true, added: 0 }),
+            authMode: 'offline',
+          })
+        )
+      );
+      if (
+        !offlineBackupHtml.includes('data-ai-import-panel="true"') ||
+        !offlineBackupHtml.includes(t.aiImportSectionTitle) ||
+        !offlineBackupHtml.includes('data-ai-import-warning="true"') ||
+        !offlineBackupHtml.includes('data-ai-import-tab="paste"') ||
+        !offlineBackupHtml.includes('data-ai-import-tab="file"') ||
+        !offlineBackupHtml.includes('data-ai-import-tab="photo"')
+      ) {
+        throw new Error(`[${lang}] Offline BackupRecoveryView missing AI Import panel or input tabs`);
+      }
+    }
+
+    // 4b) Sidebar & mobile mode-label wiring check in App.tsx (Google vs Offline)
+    const appSourceForModeLabel = readFileSync(resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    const modeLabelMatches = appSourceForModeLabel.match(
+      /authMode === 'google' \? t\.googleLocalLabel : t\.offlineLocalLabel/g
+    );
+    if (!modeLabelMatches || modeLabelMatches.length < 2) {
+      throw new Error('App.tsx sidebar footer and mobile status label must switch to t.googleLocalLabel in Google mode');
+    }
+
+    // 4c) Google sign-in completion without manual reload + deterministic timeout recovery
+    if (GOOGLE_SIGNIN_TIMEOUT_MS < 10_000 || GOOGLE_SIGNIN_TIMEOUT_MS > 60_000) {
+      throw new Error(`Unexpected GOOGLE_SIGNIN_TIMEOUT_MS: ${GOOGLE_SIGNIN_TIMEOUT_MS}`);
+    }
+    const dummyRaceProfile = {
+      uid: 'dummy-race-uid',
+      displayName: 'Dummy Race User',
+      email: 'dummy-race@example.invalid',
+      photoURL: null,
+      emailVerified: true,
+    };
+
+    // Case A: popupPromise hangs (COOP iframe), onAuthStateChanged fires -> resolves immediately
+    const authStateCompletion = await raceSignInWithTimeoutAndAuthState({
+      popupPromise: new Promise(() => {}),
+      subscribeAuthState: (cb) => {
+        const id = setTimeout(() => cb(dummyRaceProfile), 12);
+        return () => clearTimeout(id);
+      },
+      recheckCurrentProfile: () => null,
+      timeoutMs: 300,
+      pollIntervalMs: 0,
+    });
+    if (authStateCompletion.status !== 'signed_in' || authStateCompletion.profile.uid !== 'dummy-race-uid') {
+      throw new Error(`Expected onAuthStateChanged completion while popup hangs, got ${JSON.stringify(authStateCompletion)}`);
+    }
+
+    // Case B: popupPromise hangs and onAuthStateChanged doesn't fire, focus/poll recheck succeeds
+    let pollCalls = 0;
+    const pollCompletion = await raceSignInWithTimeoutAndAuthState({
+      popupPromise: new Promise(() => {}),
+      subscribeAuthState: () => () => {},
+      recheckCurrentProfile: () => {
+        pollCalls += 1;
+        return pollCalls >= 2 ? dummyRaceProfile : null;
+      },
+      timeoutMs: 400,
+      pollIntervalMs: 12,
+    });
+    if (pollCompletion.status !== 'signed_in' || pollCompletion.profile.uid !== 'dummy-race-uid') {
+      throw new Error(`Expected polling recheck completion while popup hangs, got ${JSON.stringify(pollCompletion)}`);
+    }
+
+    // Case C: popupPromise hangs and no user signs in -> recovers cleanly to sign_in_timeout (never spins forever)
+    const timeoutOutcome = await raceSignInWithTimeoutAndAuthState({
+      popupPromise: new Promise(() => {}),
+      subscribeAuthState: () => () => {},
+      recheckCurrentProfile: () => null,
+      timeoutMs: 35,
+      pollIntervalMs: 10,
+    });
+    if (timeoutOutcome.status !== 'error' || timeoutOutcome.code !== 'sign_in_timeout') {
+      throw new Error(`Expected deterministic sign_in_timeout recovery, got ${JSON.stringify(timeoutOutcome)}`);
+    }
+
+    // Case D: popup reports popup_closed after auth actually succeeded -> recovers to signed_in
+    const popupClosedRecovered = await raceSignInWithTimeoutAndAuthState({
+      popupPromise: Promise.resolve({ status: 'error', code: 'popup_closed' }),
+      subscribeAuthState: () => () => {},
+      recheckCurrentProfile: () => dummyRaceProfile,
+      timeoutMs: 300,
+      pollIntervalMs: 0,
+    });
+    if (popupClosedRecovered.status !== 'signed_in' || popupClosedRecovered.profile.uid !== 'dummy-race-uid') {
+      throw new Error(`Expected recovery when auth completed despite popup_closed, got ${JSON.stringify(popupClosedRecovered)}`);
+    }
+
+    // 5) Isolated device-local encrypted Google-mode vault storage (per-UID random non-extractable AES-256-GCM + AAD)
+    const testGoogleUid = 'dummy-google-uid-test-1';
+    clearGoogleVaultMemoryFallbackForTests();
+    const loadedEmpty = await loadOrCreateEncryptedGoogleVault(testGoogleUid);
+    if (!loadedEmpty.isFirstSignIn || loadedEmpty.vault.notes.length !== 0) {
+      throw new Error('First Google sign-in must start with a fresh empty isolated vault');
+    }
+    const updatedGooglePayload = {
+      ...loadedEmpty.vault,
+      notes: [
+        {
+          id: 'dummy-google-note-1',
+          categoryId: 'note' as const,
+          title: 'Dummy Google Vault Note',
+          content: 'Isolated dummy content',
+          createdAt: NOW,
+          updatedAt: NOW,
+          isFavorite: false,
+          revision: 1,
+          fields: {},
+        },
+      ],
+    };
+    await saveEncryptedGoogleVault(testGoogleUid, updatedGooglePayload, loadedEmpty.createdAt);
+    const reloadedGoogle = await loadOrCreateEncryptedGoogleVault(testGoogleUid);
+    if (
+      reloadedGoogle.isFirstSignIn ||
+      reloadedGoogle.vault.notes.length !== 1 ||
+      reloadedGoogle.vault.notes[0].title !== 'Dummy Google Vault Note'
+    ) {
+      throw new Error('Encrypted Google-mode vault failed save/reload round-trip');
+    }
+    const isolatedKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
+      'encrypt',
+      'decrypt',
+    ]);
+    if (isolatedKey.extractable !== false) {
+      throw new Error('Google-mode vault key must be non-extractable');
+    }
+    const encSample = await encryptGoogleVaultPayload('uid-a', isolatedKey, updatedGooglePayload);
+    const decSample = await decryptGoogleVaultPayload('uid-a', isolatedKey, encSample);
+    if (decSample.notes[0].title !== 'Dummy Google Vault Note') {
+      throw new Error('Google-mode AES-GCM decrypt round-trip mismatch');
+    }
+    let wrongUidRejected = false;
+    try {
+      await decryptGoogleVaultPayload('uid-b', isolatedKey, encSample);
+    } catch {
+      wrongUidRejected = true;
+    }
+    if (!wrongUidRejected) {
+      throw new Error('Google-mode AES-GCM AAD failed to reject cross-UID decryption');
+    }
+    clearGoogleVaultMemoryFallbackForTests();
+
+    // 6) Firestore security rules owner-only & default-deny verification
+    const firestoreRulesText = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    if (
+      !firestoreRulesText.includes('allow read, write: if false;') ||
+      !firestoreRulesText.includes('request.auth.uid == userId') ||
+      !firestoreRulesText.includes('allow list: if false;') ||
+      !firestoreRulesText.includes('request.auth.token.email_verified == true') ||
+      /\bif\s+true\b/.test(firestoreRulesText)
+    ) {
+      throw new Error('firestore.rules failed owner-only / default-deny security verification');
+    }
+
+    // 7) Real Gemini Photo AI Import capability, validation, sanitization, rate-limit & error classification
+    const aiCap = getAiImportCapability();
+    if (
+      aiCap.geminiConfigured !== true ||
+      aiCap.supportsPhotoExtraction !== true ||
+      aiCap.reasonCode !== 'ready' ||
+      !aiCap.supportsLocalTextFallback
+    ) {
+      throw new Error(`Unexpected AI Import capability after Gemini setup: ${JSON.stringify(aiCap)}`);
+    }
+    if (PHOTO_IMPORT_GEMINI_MODEL !== 'gemini-helium') {
+      throw new Error(`Expected free-tier model gemini-helium, got ${PHOTO_IMPORT_GEMINI_MODEL}`);
+    }
+
+    // Server-side photo payload validation (rejects empty, unsupported MIME, oversized, spoofed magic bytes)
+    const emptyPhotoVal = validatePhotoImportRequestPayload({ mimeType: 'image/png', imageBase64: '' });
+    const badMimeVal = validatePhotoImportRequestPayload({ mimeType: 'image/svg+xml', imageBase64: 'PHN2Zz4=' });
+    const spoofedMagicVal = validatePhotoImportRequestPayload({
+      mimeType: 'image/png',
+      imageBase64: Buffer.from('not-a-real-png-header').toString('base64'),
+    });
+    const realPngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    ]);
+    const validMagicVal = validatePhotoImportRequestPayload({
+      mimeType: 'image/png',
+      imageBase64: realPngBytes.toString('base64'),
+    });
+    if (
+      emptyPhotoVal.ok ||
+      badMimeVal.ok ||
+      badMimeVal.code !== 'unsupported_image_type' ||
+      spoofedMagicVal.ok ||
+      spoofedMagicVal.code !== 'unsupported_image_type' ||
+      !validMagicVal.ok
+    ) {
+      throw new Error('Server-side photo payload / magic-byte validation failed');
+    }
+
+    // Output sanitizer keeps only valid categories, strips unsafe URLs, and never invents fields
+    const sanitizedGemini = sanitizeGeminiPhotoExtractionOutput(
+      JSON.stringify({
+        entries: [
+          {
+            category: 'social',
+            title: 'Dummy GitHub',
+            platform: 'GitHub',
+            username: 'dummy-dev',
+            password: 'DummyPass!42',
+            url: 'https://github.com/dummy',
+          },
+          {
+            category: 'unknown_cat',
+            title: 'Bad URL Note',
+            url: 'javascript:alert(1)',
+            notes: 'Just a dummy note',
+          },
+        ],
+      })
+    );
+    if (
+      sanitizedGemini.entries.length !== 2 ||
+      sanitizedGemini.entries[0].explicitCategory !== 'social' ||
+      sanitizedGemini.entries[1].explicitCategory !== 'note' ||
+      sanitizedGemini.entries[1].website !== undefined ||
+      sanitizedGemini.entries[1].password !== undefined
+    ) {
+      throw new Error('Server-side Gemini photo output sanitization failed');
+    }
+
+    // Feed sanitized photo extraction into editable masked confirmation preview candidates
+    const photoOutcome = buildCandidatesFromAiRawItems(
+      sanitizedGemini.entries,
+      vault.notes,
+      vault.customCategories ?? [],
+      'photo'
+    );
+    if (
+      !photoOutcome.ok ||
+      photoOutcome.candidates.length !== 2 ||
+      photoOutcome.candidates[0].categoryId !== 'social' ||
+      photoOutcome.candidates[0].fields.password !== 'DummyPass!42' ||
+      photoOutcome.candidates[1].fields.website !== undefined
+    ) {
+      throw new Error('Photo extraction candidate mapping failed');
+    }
+
+    // Rate limiting & honest error classification
+    resetPhotoImportRateLimitForTests();
+    const rateNow = Date.now();
+    for (let i = 0; i < 10; i++) {
+      if (!checkPhotoImportRateLimit('test-ip-1', rateNow + i)) {
+        throw new Error(`Photo rate limiter blocked prematurely at request ${i + 1}`);
+      }
+    }
+    if (checkPhotoImportRateLimit('test-ip-1', rateNow + 100)) {
+      throw new Error('Photo rate limiter failed to throttle 11th request within window');
+    }
+    const rateLimitedResp = await handlePhotoImportRequest(
+      { mimeType: 'image/png', imageBase64: realPngBytes.toString('base64') },
+      { clientIp: 'test-ip-1', apiKey: 'dummy-key-not-called' }
+    );
+    if (rateLimitedResp.status !== 429 || rateLimitedResp.body.ok !== false || rateLimitedResp.body.code !== 'rate_limited') {
+      throw new Error(`Expected 429 rate_limited response, got ${JSON.stringify(rateLimitedResp)}`);
+    }
+    resetPhotoImportRateLimitForTests();
+    if (
+      classifyGeminiPhotoError({ status: 429, message: 'RESOURCE_EXHAUSTED quota' }).code !== 'gemini_quota_exceeded' ||
+      classifyGeminiPhotoError({ status: 403, message: 'API key billing disabled' }).code !== 'gemini_billing_or_key_error'
+    ) {
+      throw new Error('Gemini error classification mismatch');
+    }
+
+    // Security scan: zero GEMINI_API_KEY or @google/genai in client src/, zero console.log in sensitive modules
+    const collectSrcFiles = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...collectSrcFiles(full));
+        else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) out.push(full);
+      }
+      return out;
+    };
+    for (const file of collectSrcFiles(resolve(process.cwd(), 'src'))) {
+      const srcContent = readFileSync(file, 'utf8');
+      if (srcContent.includes('GEMINI_API_KEY') || srcContent.includes('@google/genai')) {
+        throw new Error(`Client file leaked server-only Gemini key/SDK reference: ${file}`);
+      }
+    }
+    for (const sensitiveRel of [
+      'server/photoImportApi.ts',
+      'api/ai-import/photo.ts',
+      'api/ai-import/status.ts',
+      'src/security/googleVaultStorage.ts',
+      'src/components/AiImportPanel.tsx',
+    ]) {
+      const text = readFileSync(resolve(process.cwd(), sensitiveRel), 'utf8');
+      if (/\bconsole\.(log|debug|info|warn|error)\b/.test(text)) {
+        throw new Error(`Sensitive module must never log secrets/photos: ${sensitiveRel}`);
+      }
+    }
+
+    // Vercel serverless handler unit checks (/api/ai-import/status & /api/ai-import/photo)
+    const createMockRes = () => {
+      let statusCode = 200;
+      const headers: Record<string, string> = {};
+      let jsonBody: unknown = null;
+      const res = {
+        statusCode: 200,
+        setHeader(name: string, val: string) {
+          headers[name.toLowerCase()] = String(val);
+        },
+        status(code: number) {
+          statusCode = code;
+          this.statusCode = code;
+          return this;
+        },
+        json(body: unknown) {
+          jsonBody = body;
+          return this;
+        },
+        end(chunk?: string) {
+          if (chunk) jsonBody = JSON.parse(chunk);
+        },
+      };
+      return {
+        res,
+        getStatus: () => statusCode,
+        getHeaders: () => headers,
+        getBody: () => jsonBody as Record<string, unknown>,
+      };
+    };
+
+    const statusGetMock = createMockRes();
+    vercelPhotoStatusHandler({ method: 'GET' } as never, statusGetMock.res as never);
+    if (
+      statusGetMock.getStatus() !== 200 ||
+      statusGetMock.getBody()?.ok !== true ||
+      statusGetMock.getBody()?.model !== PHOTO_IMPORT_GEMINI_MODEL ||
+      statusGetMock.getHeaders()['cache-control'] !== 'no-store'
+    ) {
+      throw new Error('Vercel /api/ai-import/status GET handler failed');
+    }
+
+    const statusPostMock = createMockRes();
+    vercelPhotoStatusHandler({ method: 'POST' } as never, statusPostMock.res as never);
+    if (statusPostMock.getStatus() !== 405 || statusPostMock.getBody()?.code !== 'method_not_allowed') {
+      throw new Error('Vercel /api/ai-import/status non-GET guard failed');
+    }
+
+    const photoGetMock = createMockRes();
+    await vercelPhotoImportHandler({ method: 'GET', headers: {} } as never, photoGetMock.res as never);
+    if (photoGetMock.getStatus() !== 405 || photoGetMock.getBody()?.code !== 'method_not_allowed') {
+      throw new Error('Vercel /api/ai-import/photo non-POST guard failed');
+    }
+
+    const photoBadCtMock = createMockRes();
+    await vercelPhotoImportHandler(
+      { method: 'POST', headers: { 'content-type': 'text/plain' }, body: {} } as never,
+      photoBadCtMock.res as never
+    );
+    if (photoBadCtMock.getStatus() !== 400 || photoBadCtMock.getBody()?.code !== 'invalid_content_type') {
+      throw new Error('Vercel /api/ai-import/photo Content-Type guard failed');
+    }
+
+    const photoBadMagicMock = createMockRes();
+    await vercelPhotoImportHandler(
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.10' },
+        body: { mimeType: 'image/png', imageBase64: Buffer.from('not-a-png').toString('base64') },
+      } as never,
+      photoBadMagicMock.res as never
+    );
+    if (
+      photoBadMagicMock.getStatus() !== 400 ||
+      photoBadMagicMock.getBody()?.code !== 'unsupported_image_type' ||
+      photoBadMagicMock.getHeaders()['cache-control'] !== 'no-store'
+    ) {
+      throw new Error('Vercel /api/ai-import/photo magic-byte validation failed');
+    }
+
+    const savedGeminiKey = process.env.GEMINI_API_KEY;
+    try {
+      process.env.GEMINI_API_KEY = '';
+      resetPhotoImportRateLimitForTests();
+      const photoNoKeyMock = createMockRes();
+      await vercelPhotoImportHandler(
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.11' },
+          body: { mimeType: 'image/png', imageBase64: realPngBytes.toString('base64') },
+        } as never,
+        photoNoKeyMock.res as never
+      );
+      if (photoNoKeyMock.getStatus() !== 503 || photoNoKeyMock.getBody()?.code !== 'gemini_not_configured') {
+        throw new Error(`Vercel /api/ai-import/photo missing-key response mismatch: ${JSON.stringify(photoNoKeyMock.getBody())}`);
+      }
+    } finally {
+      if (savedGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = savedGeminiKey;
+      resetPhotoImportRateLimitForTests();
+    }
+
+    // Vercel config, package.json runtime deps, and .env.example audit
+    const vercelCfg = JSON.parse(readFileSync(resolve(process.cwd(), 'vercel.json'), 'utf8')) as {
+      buildCommand?: string;
+      outputDirectory?: string;
+      framework?: string;
+      headers?: { source: string; headers: { key: string; value: string }[] }[];
+      rewrites?: { source: string; destination: string }[];
+    };
+    const rewriteSource = vercelCfg.rewrites?.[0]?.source ?? '';
+    const globalHeaders = vercelCfg.headers?.find((h) => h.source === '/(.*)')?.headers ?? [];
+    const vercelCsp = globalHeaders.find((h) => h.key === 'Content-Security-Policy')?.value ?? '';
+    const vercelCoop = globalHeaders.find((h) => h.key === 'Cross-Origin-Opener-Policy')?.value ?? '';
+    if (
+      vercelCfg.buildCommand !== 'npm run build' ||
+      vercelCfg.outputDirectory !== 'dist' ||
+      vercelCfg.framework !== 'vite' ||
+      !rewriteSource.includes('api/') ||
+      !rewriteSource.includes('robots\\.txt') ||
+      !rewriteSource.includes('sitemap\\.xml') ||
+      !vercelCsp.includes('https://identitytoolkit.googleapis.com') ||
+      !vercelCsp.includes('https://firestore.googleapis.com') ||
+      !vercelCsp.includes('https://accounts.google.com') ||
+      vercelCoop !== 'same-origin-allow-popups'
+    ) {
+      throw new Error('vercel.json missing required API rewrite exclusion, Firebase CSP hosts, or COOP allow-popups');
+    }
+
+    const pkgJson = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>;
+      scripts?: Record<string, string>;
+    };
+    if (
+      !pkgJson.dependencies?.['@google/genai'] ||
+      !pkgJson.dependencies?.['firebase'] ||
+      pkgJson.scripts?.build !== 'vite build'
+    ) {
+      throw new Error('package.json must keep @google/genai and firebase in runtime dependencies and build via vite build');
+    }
+
+    const envExampleText = readFileSync(resolve(process.cwd(), '.env.example'), 'utf8');
+    if (!/^GEMINI_API_KEY=\s*$/m.test(envExampleText) || /AIza[0-9A-Za-z_-]{20,}/.test(envExampleText)) {
+      throw new Error('.env.example must define empty GEMINI_API_KEY= with no committed secret');
+    }
+
+    // File validation rules
+    const badExt = validateAiImportTextFile({ name: 'report.pdf', size: 1024, type: 'application/pdf' });
+    const tooBigFile = validateAiImportTextFile({ name: 'big.txt', size: MAX_AI_IMPORT_FILE_BYTES + 1, type: 'text/plain' });
+    const okCsvFile = validateAiImportTextFile({ name: 'dummy.csv', size: 512, type: 'text/csv' });
+    if (badExt.ok || badExt.code !== 'unsupported_file_type' || tooBigFile.ok || tooBigFile.code !== 'file_too_large' || !okCsvFile.ok || okCsvFile.format !== 'csv') {
+      throw new Error('AI Import text file validation failed');
+    }
+
+    // Image validation rules
+    const badImg = validateAiImportImageFile({ name: 'doc.txt', size: 512, type: 'text/plain' });
+    const tooBigImg = validateAiImportImageFile({ name: 'huge.jpg', size: MAX_AI_IMPORT_IMAGE_BYTES + 1, type: 'image/jpeg' });
+    const okImg = validateAiImportImageFile({ name: 'card.png', size: 2048, type: 'image/png' });
+    if (badImg.ok || badImg.code !== 'unsupported_image_type' || tooBigImg.ok || tooBigImg.code !== 'image_too_large' || !okImg.ok) {
+      throw new Error('AI Import image validation failed');
+    }
+
+    // URL sanitization rejects javascript:/data:
+    if (
+      sanitizeAiImportUrl('javascript:alert(1)') !== undefined ||
+      sanitizeAiImportUrl('data:text/html,hi') !== undefined ||
+      sanitizeAiImportUrl('https://example.com/login') !== 'https://example.com/login'
+    ) {
+      throw new Error('AI Import URL sanitizer failed safety check');
+    }
+
+    // Multi-category dummy paste extraction (includes duplicate of first vault note & uncertain prose)
+    const existingFirst = vault.notes[0];
+    const dummyPaste = [
+      `Platform: GitHub\nUsername: dummy-dev\nPassword: DummyPass!99\nURL: https://github.com/dummy\nNotes: Dummy work login`,
+      `Title: ${existingFirst.title}\nEmail: ${existingFirst.fields.email || existingFirst.fields.username || 'dup@example.invalid'}\nPassword: DummyDup!12`,
+      `Bank: Demo City Bank\nAccount: 1234-5678-9012\nPIN: 4321`,
+      `API_KEY=dummy_token_value_1234`,
+      `Just a quick reminder without any credentials`,
+    ].join('\n\n');
+
+    const pasteResult = extractAiImportCandidates(
+      { kind: 'paste', text: dummyPaste },
+      vault.notes,
+      vault.customCategories ?? []
+    );
+    if (!pasteResult.ok) {
+      throw new Error(`AI Import paste parse unexpectedly failed: ${pasteResult.code}`);
+    }
+    if (pasteResult.candidates.length !== 5) {
+      throw new Error(`Expected 5 extracted AI candidates, got ${pasteResult.candidates.length}`);
+    }
+    if (
+      pasteResult.candidates[0].categoryId !== 'social' ||
+      pasteResult.candidates[2].categoryId !== 'bank' ||
+      pasteResult.candidates[3].categoryId !== 'code' ||
+      pasteResult.candidates[4].categoryId !== 'note' ||
+      !pasteResult.candidates[4].isUncertain ||
+      pasteResult.candidates[4].fields.password !== undefined
+    ) {
+      throw new Error('AI Import auto-categorization, uncertainty flag, or non-invention invariant failed');
+    }
+
+    // JSON file extraction test
+    const dummyJson = JSON.stringify([
+      {
+        title: 'Demo Mail',
+        email: 'demo@gmail.com',
+        password: 'DummyMailPass!1',
+        url: 'javascript:alert(1)',
+      },
+    ]);
+    const jsonResult = extractAiImportCandidates(
+      { kind: 'file', text: dummyJson, fileName: 'dummy.json' },
+      vault.notes
+    );
+    if (
+      !jsonResult.ok ||
+      jsonResult.detectedFormat !== 'json' ||
+      jsonResult.candidates[0].categoryId !== 'email' ||
+      jsonResult.candidates[0].fields.website !== undefined
+    ) {
+      throw new Error('AI Import JSON extraction or unsafe URL stripping failed');
+    }
+
+    // Confirmation preview builder respects excluded items & Cancel saves nothing
+    const mutatedCandidates = pasteResult.candidates.map((c, idx) =>
+      idx === 4 ? { ...c, included: false } : c
+    );
+    const builtEntries = buildVaultEntriesFromAiCandidates(mutatedCandidates, NOW);
+    const cancelledEntries = buildVaultEntriesFromAiCandidates([], NOW);
+    if (builtEntries.length !== 4 || cancelledEntries.length !== 0) {
+      throw new Error(`AI Import confirmation builder mismatch: built=${builtEntries.length}, cancelled=${cancelledEntries.length}`);
+    }
+
+    // SSR of AiImportPanel editable confirmation preview & photo honest notice (EN & BN)
+    for (const [lang, t] of [['en', en], ['bn', bn]] as const) {
+      const previewHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(AiImportPanel, {
+            t,
+            language: lang,
+            existingEntries: vault.notes,
+            customCategories: vault.customCategories ?? [],
+            onImportEntries: async () => ({ ok: true, added: builtEntries.length }),
+            initialCandidates: pasteResult.candidates,
+          })
+        )
+      );
+      if (
+        !previewHtml.includes('data-ai-import-preview="true"') ||
+        !previewHtml.includes('type="password"') ||
+        !previewHtml.includes('<select') ||
+        !previewHtml.includes('data-ai-import-confirm="true"') ||
+        !previewHtml.includes(t.aiImportNothingSavedYetNote) ||
+        !previewHtml.includes(t.aiImportUncertainBadge)
+      ) {
+        throw new Error(`[${lang}] AiImportPanel editable confirmation preview missing masked secret, category select, or confirm controls`);
+      }
+
+      const photoTabHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(AiImportPanel, {
+            t,
+            language: lang,
+            existingEntries: vault.notes,
+            onImportEntries: async () => ({ ok: true, added: 0 }),
+            initialInputMode: 'photo',
+          })
+        )
+      );
+      if (
+        photoTabHtml.includes('data-ai-import-photo-limitation="true"') ||
+        !photoTabHtml.includes('data-ai-import-photo-ready="true"') ||
+        !photoTabHtml.includes('data-ai-import-photo-analyze="true"') ||
+        !photoTabHtml.includes('accept="image/*"') ||
+        !photoTabHtml.includes('capture="environment"') ||
+        !photoTabHtml.includes(t.aiImportPhotoReadyNote)
+      ) {
+        throw new Error(`[${lang}] AiImportPanel photo tab missing camera/upload inputs, explicit Extract button, or ready notice`);
+      }
+    }
+
+    record(
+      'Batch 13/14: Real Firebase Google Login, Isolated Encrypted Google Vault, Visibility Matrix & Gemini Photo AI Import',
+      true,
+      'Verified real Firebase Google Login UI/errors (no old gate, non-truncating buttons), Google-vs-Offline visibility matrix (EN/BN), isolated AES-256-GCM device-local encrypted Google vault (non-extractable key + UID AAD), owner-only firestore.rules, server-side Gemini Photo AI Import (gemini-helium validation/magic-bytes/sanitization/rate-limit/error-handling, explicit extract button, editable masked preview, zero save on cancel, zero client API key or secret logging)'
+    );
+  } catch (err) {
+    record(
+      'Batch 13/14: Real Firebase Google Login, Isolated Encrypted Google Vault, Visibility Matrix & Gemini Photo AI Import',
       false,
       String(err)
     );

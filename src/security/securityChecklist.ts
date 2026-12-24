@@ -136,6 +136,7 @@ export interface DeriveSecurityChecklistInput {
   canRequestPersist: boolean;
   biometricSupported: boolean;
   nowMs?: number;
+  authMode?: 'offline' | 'google';
 }
 
 /**
@@ -154,35 +155,39 @@ export function deriveSecurityChecklist(
     canRequestPersist,
     biometricSupported,
     nowMs = Date.now(),
+    authMode = 'offline',
   } = input;
 
+  const isOfflineMode = authMode === 'offline';
   const backupStatus = evaluateLastBackupStatus(metadata.lastBackupAt, nowMs);
   const items: SecurityChecklistItem[] = [];
 
-  // 1. Recovery Key active
-  const recoveryDone = Boolean(metadata.recoveryKeyConfigured);
-  items.push({
-    id: 'recoveryKey',
-    done: recoveryDone,
-    optional: false,
-    state: recoveryDone ? 'done' : 'attention',
-    action: 'open-backup-recovery',
-  });
+  if (isOfflineMode) {
+    // 1. Recovery Key active
+    const recoveryDone = Boolean(metadata.recoveryKeyConfigured);
+    items.push({
+      id: 'recoveryKey',
+      done: recoveryDone,
+      optional: false,
+      state: recoveryDone ? 'done' : 'attention',
+      action: 'open-backup-recovery',
+    });
 
-  // 2. Encrypted backup made & not overdue (< 30 days)
-  const backupDone = backupStatus.status === 'fresh';
-  items.push({
-    id: 'encryptedBackup',
-    done: backupDone,
-    optional: false,
-    state:
-      backupStatus.status === 'fresh'
-        ? 'done'
-        : backupStatus.status === 'overdue'
-          ? 'overdue'
-          : 'attention',
-    action: 'open-backup-export',
-  });
+    // 2. Encrypted backup made & not overdue (< 30 days)
+    const backupDone = backupStatus.status === 'fresh';
+    items.push({
+      id: 'encryptedBackup',
+      done: backupDone,
+      optional: false,
+      state:
+        backupStatus.status === 'fresh'
+          ? 'done'
+          : backupStatus.status === 'overdue'
+            ? 'overdue'
+            : 'attention',
+      action: 'open-backup-export',
+    });
+  }
 
   // 3. Persistent storage granted (or unsupported handled gracefully)
   const persistDone = storagePersisted === true;
@@ -194,41 +199,43 @@ export function deriveSecurityChecklist(
     action: 'request-persistent-storage',
   });
 
-  // 4. Biometric unlock enabled (included where supported or already enabled)
-  const biometricEnabled = Boolean(metadata.biometric?.enabled);
-  if (biometricSupported || biometricEnabled) {
+  if (isOfflineMode) {
+    // 4. Biometric unlock enabled (included where supported or already enabled)
+    const biometricEnabled = Boolean(metadata.biometric?.enabled);
+    if (biometricSupported || biometricEnabled) {
+      items.push({
+        id: 'biometricUnlock',
+        done: biometricEnabled,
+        optional: false,
+        state: biometricEnabled ? 'done' : 'pending',
+        action: 'open-settings-biometric',
+      });
+    }
+
+    // 5. Auto-lock configured (> 0 minutes)
+    const autoLockDone = metadata.preferences.autoLockMinutes > 0;
     items.push({
-      id: 'biometricUnlock',
-      done: biometricEnabled,
+      id: 'autoLock',
+      done: autoLockDone,
       optional: false,
-      state: biometricEnabled ? 'done' : 'pending',
-      action: 'open-settings-biometric',
+      state: autoLockDone ? 'done' : 'attention',
+      action: 'open-settings-autolock',
+    });
+
+    // 6. Lock-on-hide reviewed (links to existing setting; never changes default)
+    const lockOnHideReviewed = Boolean(
+      metadata.preferences.lockOnHide ||
+        (typeof metadata.preferences.lockOnHideReviewedAt === 'number' &&
+          metadata.preferences.lockOnHideReviewedAt > 0)
+    );
+    items.push({
+      id: 'lockOnHide',
+      done: lockOnHideReviewed,
+      optional: false,
+      state: lockOnHideReviewed ? 'done' : 'pending',
+      action: 'open-settings-lockonhide',
     });
   }
-
-  // 5. Auto-lock configured (> 0 minutes)
-  const autoLockDone = metadata.preferences.autoLockMinutes > 0;
-  items.push({
-    id: 'autoLock',
-    done: autoLockDone,
-    optional: false,
-    state: autoLockDone ? 'done' : 'attention',
-    action: 'open-settings-autolock',
-  });
-
-  // 6. Lock-on-hide reviewed (links to existing setting; never changes default)
-  const lockOnHideReviewed = Boolean(
-    metadata.preferences.lockOnHide ||
-      (typeof metadata.preferences.lockOnHideReviewedAt === 'number' &&
-        metadata.preferences.lockOnHideReviewedAt > 0)
-  );
-  items.push({
-    id: 'lockOnHide',
-    done: lockOnHideReviewed,
-    optional: false,
-    state: lockOnHideReviewed ? 'done' : 'pending',
-    action: 'open-settings-lockonhide',
-  });
 
   // 7. Password Health (no critical weak/reused findings when passwords exist)
   const criticalHealthCount = healthSummary.weakCount + healthSummary.reusedCount;

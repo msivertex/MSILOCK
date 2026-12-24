@@ -45,13 +45,16 @@ import {
   evaluateLastBackupStatus,
   formatRelativeBackupAge,
 } from '../security/securityChecklist';
+import { getAuthFeatureVisibility, type AuthMode } from '../security/authMode';
 import type {
   AppLanguage,
+  CustomCategory,
   SelfkeepBackupFile,
   VaultEntry,
   VaultMetadata,
   VaultPayload,
 } from '../types/vault';
+import { AiImportPanel } from './AiImportPanel';
 import { CsvImportWizard, type CsvImportCommitResult } from './CsvImportWizard';
 
 export interface RestoreApplyResult {
@@ -100,6 +103,9 @@ interface BackupRecoveryViewProps {
     mergePolicy: BackupMergePolicy
   ) => Promise<RestoreApplyResult>;
   onImportCsvEntries: (entries: VaultEntry[]) => Promise<CsvImportCommitResult>;
+  onImportAiEntries?: (entries: VaultEntry[]) => Promise<CsvImportCommitResult>;
+  customCategories?: CustomCategory[];
+  authMode?: AuthMode;
 }
 
 const INPUT_CLASS =
@@ -118,7 +124,11 @@ export const BackupRecoveryView: React.FC<BackupRecoveryViewProps> = ({
   onSnoozeReminder,
   onApplyRestore,
   onImportCsvEntries,
+  onImportAiEntries,
+  customCategories,
+  authMode = 'offline',
 }) => {
+  const authVisibility = getAuthFeatureVisibility(authMode);
   const exportSectionRef = useRef<HTMLElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -436,6 +446,14 @@ export const BackupRecoveryView: React.FC<BackupRecoveryViewProps> = ({
   const formattedLastBackup = lastBackupStatus.lastBackupAt
     ? formatTimestamp(lastBackupStatus.lastBackupAt, language)
     : null;
+
+  if (
+    !authVisibility.showExport &&
+    !authVisibility.showImport &&
+    !authVisibility.showRecovery
+  ) {
+    return null;
+  }
 
   return (
     <div className="w-full max-w-full min-w-0 space-y-4 sm:space-y-6">
@@ -1677,14 +1695,27 @@ export const BackupRecoveryView: React.FC<BackupRecoveryViewProps> = ({
         </section>
       </div>
 
+      {/* Offline-Only AI Import (hidden completely in Google mode) */}
+      {authVisibility.showAiImport && (
+        <AiImportPanel
+          t={t}
+          language={language}
+          existingEntries={vault.notes}
+          customCategories={customCategories ?? vault.customCategories ?? []}
+          onImportEntries={onImportAiEntries ?? onImportCsvEntries}
+        />
+      )}
+
       {/* Step 5 / Batch 8: Client-Side CSV Import Wizard */}
-      <CsvImportWizard
-        t={t}
-        language={language}
-        existingEntries={vault.notes}
-        onImportEntries={onImportCsvEntries}
-        onMakeBackupFirst={scrollToExport}
-      />
+      {authVisibility.showImport && (
+        <CsvImportWizard
+          t={t}
+          language={language}
+          existingEntries={vault.notes}
+          onImportEntries={onImportCsvEntries}
+          onMakeBackupFirst={scrollToExport}
+        />
+      )}
     </div>
   );
 };

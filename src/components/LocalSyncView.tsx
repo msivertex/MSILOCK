@@ -34,6 +34,7 @@ import {
   waitForLanIceGathering,
   type SyncEnvelopeValidationErrorCode,
 } from '../security/localSync';
+import { getAuthFeatureVisibility, type AuthMode } from '../security/authMode';
 import type {
   AppLanguage,
   ConflictResolutionChoice,
@@ -57,6 +58,7 @@ interface LocalSyncViewProps {
   ) => Promise<void>;
   onRecordCancelledSync: (peerDeviceName: string, transport: SyncTransportMode) => Promise<void>;
   onResolveConflict: (conflictId: string, choice: ConflictResolutionChoice) => Promise<void>;
+  authMode?: AuthMode;
 }
 
 type LanRole = 'idle' | 'host' | 'join';
@@ -74,7 +76,9 @@ export const LocalSyncView: React.FC<LocalSyncViewProps> = ({
   onApplyIncomingSync,
   onRecordCancelledSync,
   onResolveConflict,
+  authMode = 'offline',
 }) => {
+  const authVisibility = getAuthFeatureVisibility(authMode);
   const [deviceNameInput, setDeviceNameInput] = useState(vault.deviceName);
   const [savingDeviceName, setSavingDeviceName] = useState(false);
 
@@ -624,6 +628,10 @@ export const LocalSyncView: React.FC<LocalSyncViewProps> = ({
 
   const pendingConflicts = vault.conflicts.filter((c) => c.status === 'pending');
   const resolvedConflicts = vault.conflicts.filter((c) => c.status === 'resolved').slice(0, 10);
+
+  if (!authVisibility.showSharing) {
+    return null;
+  }
 
   return (
     <div className="w-full max-w-full min-w-0 space-y-4 sm:space-y-6">

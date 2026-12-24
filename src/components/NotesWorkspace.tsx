@@ -32,6 +32,7 @@ import {
   formatTimestamp,
   type Translations,
 } from '../i18n/translations';
+import { getAuthFeatureVisibility, type AuthMode } from '../security/authMode';
 import type { BackupReminderState } from '../security/backup';
 import { resolveEntryCustomCategory } from '../security/customCategories';
 import { groupLinkedTotpByEntryId } from '../security/linkedTotp';
@@ -94,6 +95,7 @@ interface NotesWorkspaceProps {
   onCopyTotpCode?: (code: string) => Promise<void>;
   cardDensity?: VaultCardDensity;
   onChangeCardDensity?: (density: VaultCardDensity) => Promise<void> | void;
+  authMode?: AuthMode;
 }
 
 export const NotesWorkspace: React.FC<NotesWorkspaceProps> = ({
@@ -123,7 +125,9 @@ export const NotesWorkspace: React.FC<NotesWorkspaceProps> = ({
   onCopyTotpCode,
   cardDensity = 'comfortable',
   onChangeCardDensity,
+  authMode = 'offline',
 }) => {
+  const authVisibility = getAuthFeatureVisibility(authMode);
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState<NoteSortOption>('updatedDesc');
   const [copiedTotpId, setCopiedTotpId] = useState<string | null>(null);
@@ -360,8 +364,8 @@ export const NotesWorkspace: React.FC<NotesWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Calm 30-Day Backup Reminder Banner */}
-      {reminderState.shouldRemind && (() => {
+      {/* Calm 30-Day Backup Reminder Banner (Offline mode only; completely hidden in Google mode) */}
+      {authVisibility.showBackupReminderBanner && reminderState.shouldRemind && (() => {
         const lastBackupStatus = evaluateLastBackupStatus(metadata.lastBackupAt);
         const relativeAge = formatRelativeBackupAge(lastBackupStatus, t);
         const formattedBackup = lastBackupStatus.lastBackupAt

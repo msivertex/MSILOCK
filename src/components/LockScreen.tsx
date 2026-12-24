@@ -19,6 +19,11 @@ import {
 } from '../data/appInfo';
 import type { AppTheme } from '../hooks/useTheme';
 import type { Translations } from '../i18n/translations';
+import {
+  getGoogleAuthStatus,
+  type AuthMode,
+  type GoogleAuthStatus,
+} from '../security/authMode';
 import { getRemainingCooldownSeconds } from '../security/cooldown';
 import { evaluatePasswordStrength } from '../security/crypto';
 import { formatRecoveryKey, isValidRecoveryKeyFormat } from '../security/recoveryKey';
@@ -26,6 +31,7 @@ import type { AppLanguage } from '../types/vault';
 import { AppInfoModal } from './AppInfoModal';
 import { BrandMark } from './BrandMark';
 import { LanguageMenu } from './LanguageMenu';
+import { LoginChoiceBar } from './LoginChoiceBar';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface LockScreenProps {
@@ -50,6 +56,12 @@ interface LockScreenProps {
   introEntering?: boolean;
   suppressAutoFocus?: boolean;
   initialViewMode?: 'password' | 'recovery';
+  onContinueWithGoogle?: () => Promise<void> | void;
+  googleAuthStatus?: GoogleAuthStatus;
+  googleBusy?: boolean;
+  googleError?: string | null;
+  onClearGoogleError?: () => void;
+  initialLoginChoice?: AuthMode;
 }
 
 export const LockScreen: React.FC<LockScreenProps> = ({
@@ -71,7 +83,18 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   introEntering = false,
   suppressAutoFocus = false,
   initialViewMode = 'password',
+  onContinueWithGoogle,
+  googleAuthStatus,
+  googleBusy = false,
+  googleError = null,
+  onClearGoogleError,
+  initialLoginChoice = 'offline',
 }) => {
+  const [loginChoice, setLoginChoice] = useState<AuthMode>(initialLoginChoice);
+  const resolvedGoogleStatus = useMemo(
+    () => googleAuthStatus ?? getGoogleAuthStatus(),
+    [googleAuthStatus]
+  );
   const [viewMode, setViewMode] = useState<'password' | 'recovery'>(initialViewMode);
   const [infoModalTab, setInfoModalTab] = useState<AppInfoTabId | null>(null);
   const appInfo = useMemo(() => getAppInfoContent(language), [language]);
@@ -296,6 +319,32 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                 </div>
               </div>
 
+              <div className="mt-4">
+                <LoginChoiceBar
+                  t={t}
+                  selectedChoice={loginChoice}
+                  googleAuthStatus={resolvedGoogleStatus}
+                  googleBusy={googleBusy}
+                  googleError={googleError}
+                  onSelectOffline={() => {
+                    setLoginChoice('offline');
+                    setError(null);
+                    onClearGoogleError?.();
+                  }}
+                  onSelectGoogle={() => {
+                    setError(null);
+                    onClearGoogleError?.();
+                    if (onContinueWithGoogle) {
+                      void onContinueWithGoogle();
+                    } else {
+                      setLoginChoice('google');
+                    }
+                  }}
+                />
+              </div>
+
+              {loginChoice === 'offline' && (
+              <>
               {lockReasonText && (
                 <div className="mt-4 flex items-center gap-2 rounded-xl border border-slate-200/75 dark:border-white/10 bg-slate-50/75 dark:bg-white/[0.03] px-3.5 py-2.5 text-[14px] sm:text-xs text-slate-700 dark:text-slate-300">
                   <Shield
@@ -433,6 +482,8 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                   <span>{t.useRecoveryKeyLink}</span>
                 </button>
               </div>
+              </>
+              )}
             </>
           ) : (
             <>

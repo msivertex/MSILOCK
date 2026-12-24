@@ -1,0 +1,61 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Non-secret Google account profile metadata for MSI LOCK Google mode. Never contains passwords, vault entries, TOTP secrets, or encryption keys.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional non-secret display name from Google profile.",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Optional verified Google account email address (PII restricted to owner only).",
+          "maxLength": 254
+        },
+        "photoURL": {
+          "type": "string",
+          "format": "uri",
+          "description": "Optional HTTPS avatar URL from Google profile.",
+          "maxLength": 512,
+          "pattern": "^https://.*"
+        },
+        "storageMode": {
+          "type": "string",
+          "description": "Explicit indicator that vault secrets stay device-local encrypted and are not stored in Firestore.",
+          "enum": ["device_local_encrypted"],
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile metadata document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile metadata document was last updated."
+        }
+      },
+      "required": ["uid", "storageMode", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Owner-only non-secret Google account profile metadata. Vault contents remain encrypted locally on the device and are never uploaded to Firestore."
+    }
+  }
+}

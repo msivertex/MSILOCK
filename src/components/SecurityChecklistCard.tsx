@@ -11,6 +11,10 @@ import {
 } from 'lucide-react';
 import { formatTimestamp, type Translations } from '../i18n/translations';
 import {
+  isChecklistItemVisibleInAuthMode,
+  type AuthMode,
+} from '../security/authMode';
+import {
   formatRelativeBackupAge,
   type SecurityChecklistActionId,
   type SecurityChecklistItem,
@@ -28,6 +32,7 @@ interface SecurityChecklistCardProps {
   onAction: (action: SecurityChecklistActionId) => void;
   onDismissHome?: () => Promise<void> | void;
   onOpenOnboarding?: () => void;
+  authMode?: AuthMode;
 }
 
 const PROGRESS_SEGMENTS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100] as const;
@@ -42,8 +47,10 @@ export const SecurityChecklistCard: React.FC<SecurityChecklistCardProps> = ({
   onAction,
   onDismissHome,
   onOpenOnboarding,
+  authMode = 'offline',
 }) => {
   const [showAllInHome, setShowAllInHome] = useState(false);
+  const isGoogleMode = authMode === 'google';
 
   const relativeBackupAge = formatRelativeBackupAge(checklist.backupStatus, t);
   const formattedBackupDate = checklist.backupStatus.lastBackupAt
@@ -94,7 +101,9 @@ export const SecurityChecklistCard: React.FC<SecurityChecklistCardProps> = ({
           description: item.done
             ? t.checklistItems.persistentStorage.doneDesc
             : item.state === 'unsupported'
-              ? t.checklistItems.persistentStorage.unsupportedDesc
+              ? isGoogleMode
+                ? t.checklistGooglePersistentUnsupportedDesc
+                : t.checklistItems.persistentStorage.unsupportedDesc
               : t.checklistItems.persistentStorage.pendingDesc,
           cta: requestingPersist
             ? t.storageRequestingPersistCta
@@ -145,12 +154,18 @@ export const SecurityChecklistCard: React.FC<SecurityChecklistCardProps> = ({
           title: t.checklistItems.firstEntryAnd2fa.title,
           description:
             hasEntries && hasTotp
-              ? t.checklistItems.firstEntryAnd2fa.doneDesc
+              ? isGoogleMode
+                ? t.checklistGoogleFirstEntryDoneDesc
+                : t.checklistItems.firstEntryAnd2fa.doneDesc
               : hasEntries
-                ? t.checklistItems.firstEntryAnd2fa.need2faDesc
+                ? isGoogleMode
+                  ? t.checklistGoogleFirstEntryNeed2faDesc
+                  : t.checklistItems.firstEntryAnd2fa.need2faDesc
                 : hasTotp
                   ? t.checklistItems.firstEntryAnd2fa.needEntryDesc
-                  : t.checklistItems.firstEntryAnd2fa.needBothDesc,
+                  : isGoogleMode
+                    ? t.checklistGoogleFirstEntryNeedBothDesc
+                    : t.checklistItems.firstEntryAnd2fa.needBothDesc,
           cta: hasEntries
             ? t.checklistItems.firstEntryAnd2fa.cta2fa
             : t.checklistItems.firstEntryAnd2fa.ctaEntry,
@@ -159,13 +174,26 @@ export const SecurityChecklistCard: React.FC<SecurityChecklistCardProps> = ({
     }
   };
 
-  const pendingItems = checklist.items.filter((item) => !item.done);
+  const visibleItems = checklist.items.filter((item) =>
+    isChecklistItemVisibleInAuthMode(item.id, authMode)
+  );
+  const visibleCoreItems = visibleItems.filter((item) => !item.optional);
+  const visibleCompletedCoreCount = visibleCoreItems.filter((item) => item.done).length;
+  const visibleTotalCoreCount = visibleCoreItems.length;
+  const visibleProgressPercent =
+    visibleTotalCoreCount > 0
+      ? Math.round((visibleCompletedCoreCount / visibleTotalCoreCount) * 100)
+      : 100;
+  const visibleAllCoreDone =
+    visibleTotalCoreCount === 0 || visibleCompletedCoreCount >= visibleTotalCoreCount;
+
+  const pendingItems = visibleItems.filter((item) => !item.done);
   const displayedItems =
     variant === 'settings' || showAllInHome
-      ? checklist.items
+      ? visibleItems
       : pendingItems.length > 0
         ? pendingItems
-        : checklist.items;
+        : visibleItems;
 
   return (
     <section
@@ -195,15 +223,19 @@ export const SecurityChecklistCard: React.FC<SecurityChecklistCardProps> = ({
                 data-status-pill="true"
                 className="rounded-lg bg-teal-500/12 px-2 py-0.5 font-mono text-[13px] sm:text-xs font-semibold text-teal-800 dark:bg-teal-400/15 dark:text-teal-200 tabular-nums"
               >
-                {t.checklistProgressLabel(checklist.completedCoreCount, checklist.totalCoreCount)}
+                {t.checklistProgressLabel(visibleCompletedCoreCount, visibleTotalCoreCount)}
               </span>
             </div>
             <p className="text-[13.5px] sm:text-xs font-medium leading-relaxed text-slate-600 dark:text-slate-400">
-              {checklist.isAllCoreDone
-                ? t.checklistAllCoreDone
+              {visibleAllCoreDone
+                ? isGoogleMode
+                  ? t.checklistAllCoreDoneGoogle
+                  : t.checklistAllCoreDone
                 : variant === 'settings'
-                  ? t.checklistSettingsSubtitle
-                  : `${t.checklistHomeSubtitle} ${t.checklistAlwaysInSettingsHint}`}
+                  ? isGoogleMode
+                    ? t.checklistSettingsSubtitleGoogle
+                    : t.checklistSettingsSubtitle
+                  : `${isGoogleMode ? t.checklistHomeSubtitleGoogle : t.checklistHomeSubtitle} ${t.checklistAlwaysInSettingsHint}`}
             </p>
           </div>
         </div>
@@ -220,7 +252,7 @@ export const SecurityChecklistCard: React.FC<SecurityChecklistCardProps> = ({
             </button>
           )}
 
-          {variant === 'home' && pendingItems.length < checklist.items.length && (
+          {variant === 'home' && pendingItems.length < visibleItems.length && (
             <button
               type="button"
               onClick={() => setShowAllInHome((prev) => !prev)}
@@ -228,7 +260,7 @@ export const SecurityChecklistCard: React.FC<SecurityChecklistCardProps> = ({
             >
               {showAllInHome
                 ? t.checklistShowPendingCta
-                : t.checklistShowAllCta(checklist.items.length)}
+                : t.checklistShowAllCta(visibleItems.length)}
             </button>
           )}
 
@@ -251,19 +283,19 @@ export const SecurityChecklistCard: React.FC<SecurityChecklistCardProps> = ({
         aria-label={t.checklistTitle}
         aria-valuemin={0}
         aria-valuemax={100}
-        aria-valuenow={checklist.progressPercent}
+        aria-valuenow={visibleProgressPercent}
         className="grid grid-cols-10 gap-1"
       >
         {PROGRESS_SEGMENTS.map((threshold) => {
           const filled =
-            checklist.progressPercent > 0 && checklist.progressPercent >= threshold - 5;
+            visibleProgressPercent > 0 && visibleProgressPercent >= threshold - 5;
           return (
             <span
               key={threshold}
               aria-hidden="true"
               className={`h-1.5 rounded-full transition-colors ${
                 filled
-                  ? checklist.isAllCoreDone
+                  ? visibleAllCoreDone
                     ? 'bg-emerald-600 dark:bg-emerald-400'
                     : 'bg-teal-600 dark:bg-teal-400'
                   : 'bg-slate-200 dark:bg-slate-800'

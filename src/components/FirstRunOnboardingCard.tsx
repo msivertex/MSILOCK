@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { handleRovingKeyDown } from '../hooks/useDialogAccessibility';
 import type { Translations } from '../i18n/translations';
+import { getAuthFeatureVisibility, type AuthMode } from '../security/authMode';
 import { BrandMark } from './BrandMark';
 
 interface FirstRunOnboardingCardProps {
@@ -19,9 +20,8 @@ interface FirstRunOnboardingCardProps {
   onDismiss: () => Promise<void> | void;
   onGoToBackup: () => void;
   onGoToStorageHealth: () => void;
+  authMode?: AuthMode;
 }
-
-const TOTAL_STEPS = 4;
 
 export const FirstRunOnboardingCard: React.FC<FirstRunOnboardingCardProps> = ({
   t,
@@ -29,20 +29,29 @@ export const FirstRunOnboardingCard: React.FC<FirstRunOnboardingCardProps> = ({
   onDismiss,
   onGoToBackup,
   onGoToStorageHealth,
+  authMode = 'offline',
 }) => {
   const [stepIndex, setStepIndex] = useState(0);
+  const visibility = getAuthFeatureVisibility(authMode);
+  const isGoogleMode = authMode === 'google';
 
-  const steps = [
+  const allSteps = [
     {
       key: 'offline' as const,
+      visible: true,
       icon: ShieldCheck,
-      title: t.onboardingSteps.offline.title,
-      body: t.onboardingSteps.offline.body,
+      title: isGoogleMode
+        ? t.onboardingGoogleSteps.deviceLocal.title
+        : t.onboardingSteps.offline.title,
+      body: isGoogleMode
+        ? t.onboardingGoogleSteps.deviceLocal.body
+        : t.onboardingSteps.offline.body,
       actionLabel: null as string | null,
       onAction: null as (() => void) | null,
     },
     {
       key: 'masterPassword' as const,
+      visible: visibility.showMasterPassword,
       icon: KeyRound,
       title: t.onboardingSteps.masterPassword.title,
       body: t.onboardingSteps.masterPassword.body,
@@ -51,6 +60,7 @@ export const FirstRunOnboardingCard: React.FC<FirstRunOnboardingCardProps> = ({
     },
     {
       key: 'recoveryAndBackup' as const,
+      visible: visibility.showRecovery || visibility.showExport,
       icon: HardDriveDownload,
       title: t.onboardingSteps.recoveryAndBackup.title,
       body: t.onboardingSteps.recoveryAndBackup.body,
@@ -59,18 +69,26 @@ export const FirstRunOnboardingCard: React.FC<FirstRunOnboardingCardProps> = ({
     },
     {
       key: 'browserData' as const,
+      visible: true,
       icon: Database,
-      title: t.onboardingSteps.browserData.title,
-      body: t.onboardingSteps.browserData.body,
+      title: isGoogleMode
+        ? t.onboardingGoogleSteps.browserData.title
+        : t.onboardingSteps.browserData.title,
+      body: isGoogleMode
+        ? t.onboardingGoogleSteps.browserData.body
+        : t.onboardingSteps.browserData.body,
       actionLabel: t.onboardingSteps.browserData.cta,
       onAction: onGoToStorageHealth,
     },
   ];
 
-  const activeStep = steps[stepIndex] ?? steps[0];
+  const steps = allSteps.filter((step) => step.visible);
+  const totalSteps = steps.length;
+  const safeIndex = Math.min(stepIndex, Math.max(0, totalSteps - 1));
+  const activeStep = steps[safeIndex] ?? steps[0];
   const StepIcon = activeStep.icon;
-  const isFirst = stepIndex === 0;
-  const isLast = stepIndex === TOTAL_STEPS - 1;
+  const isFirst = safeIndex === 0;
+  const isLast = safeIndex === totalSteps - 1;
 
   return (
     <section
@@ -84,9 +102,9 @@ export const FirstRunOnboardingCard: React.FC<FirstRunOnboardingCardProps> = ({
           <BrandMark className="mt-0.5 h-9 w-9 shrink-0" />
           <div className="min-w-0 space-y-1">
             <p className="text-[13.5px] sm:text-xs font-semibold text-teal-700 dark:text-teal-300">
-              {t.onboardingBadge} ·{' '}
+              {isGoogleMode ? t.onboardingBadgeGoogle : t.onboardingBadge} ·{' '}
               <span className="font-mono tabular-nums">
-                {t.onboardingStepCounter(stepIndex + 1, TOTAL_STEPS)}
+                {t.onboardingStepCounter(safeIndex + 1, totalSteps)}
               </span>
             </p>
             <h2
@@ -113,11 +131,11 @@ export const FirstRunOnboardingCard: React.FC<FirstRunOnboardingCardProps> = ({
       <div
         role="tablist"
         aria-label={t.onboardingTitle}
-        className="grid grid-cols-4 gap-1.5 sm:gap-2"
+        className={`grid gap-1.5 sm:gap-2 ${totalSteps === 2 ? 'grid-cols-2' : 'grid-cols-4'}`}
       >
         {steps.map((step, idx) => {
-          const isCurrent = idx === stepIndex;
-          const isVisited = idx < stepIndex;
+          const isCurrent = idx === safeIndex;
+          const isVisited = idx < safeIndex;
           return (
             <button
               key={step.key}
@@ -145,7 +163,7 @@ export const FirstRunOnboardingCard: React.FC<FirstRunOnboardingCardProps> = ({
                 }`}
               />
               <span className="mt-1.5 block font-mono text-[13px] sm:text-[11px] font-semibold tabular-nums">
-                {t.onboardingStepShort(idx + 1, TOTAL_STEPS)}
+                {t.onboardingStepShort(idx + 1, totalSteps)}
               </span>
             </button>
           );
@@ -211,7 +229,7 @@ export const FirstRunOnboardingCard: React.FC<FirstRunOnboardingCardProps> = ({
           ) : (
             <button
               type="button"
-              onClick={() => setStepIndex((prev) => Math.min(TOTAL_STEPS - 1, prev + 1))}
+              onClick={() => setStepIndex((prev) => Math.min(totalSteps - 1, prev + 1))}
               className="inline-flex min-h-[48px] sm:min-h-[44px] items-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 px-4 py-2 text-[14.5px] sm:text-xs font-semibold text-white dark:text-slate-950 shadow-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500 whitespace-nowrap"
             >
               <span>{t.onboardingNextCta}</span>

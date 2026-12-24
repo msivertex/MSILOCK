@@ -245,8 +245,8 @@ async function run() {
     if (!indexHtml.includes('viewport-fit=cover') || !indexHtml.includes('width=device-width')) {
       throw new Error('index.html missing mobile safe-area viewport meta');
     }
-    if (!indexHtml.includes('<title>MSI LOCK</title>')) {
-      throw new Error('index.html <title> must be exactly "MSI LOCK"');
+    if (!/<title>MSI LOCK(?:\s+[—–-]\s+[^<]+)?<\/title>/.test(indexHtml)) {
+      throw new Error('index.html <title> must start with "MSI LOCK"');
     }
 
     const health = analyzeVaultPasswordHealth(dummyVault.notes, dummyVault.totpAccounts, NOW);

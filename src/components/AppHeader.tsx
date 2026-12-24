@@ -1,7 +1,8 @@
 import React from 'react';
-import { Lock, Moon, Settings, Sun } from 'lucide-react';
+import { Lock, LogOut, Moon, Settings, Sun } from 'lucide-react';
 import type { AppTheme } from '../hooks/useTheme';
 import type { Translations } from '../i18n/translations';
+import type { AuthMode, GoogleSessionProfile } from '../security/authMode';
 import type { AppLanguage } from '../types/vault';
 import { BrandMark } from './BrandMark';
 import { LanguageMenu } from './LanguageMenu';
@@ -17,6 +18,9 @@ interface AppHeaderProps {
   onOpenSettings: () => void;
   onLockNow: () => void;
   languageMenuDefaultOpen?: boolean;
+  authMode?: AuthMode;
+  googleProfile?: GoogleSessionProfile | null;
+  onSignOutGoogle?: () => void;
 }
 
 export const AppHeader: React.FC<AppHeaderProps> = ({
@@ -30,10 +34,17 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   onOpenSettings,
   onLockNow,
   languageMenuDefaultOpen = false,
+  authMode = 'offline',
+  googleProfile = null,
+  onSignOutGoogle,
 }) => {
+  const isGoogleMode = authMode === 'google';
+  const accountLabel = googleProfile?.displayName || googleProfile?.email || t.googleModeBadgeLabel;
+
   return (
     <header
       data-app-header="true"
+      data-auth-mode={authMode}
       className="glass-bar app-top-header safe-top sticky top-0 z-30 w-full max-w-full border-b border-slate-200/70 dark:border-white/10"
     >
       <div className="flex min-h-[3.375rem] w-full max-w-full items-center justify-between gap-1.5 px-2.5 py-0.5 sm:min-h-[3.25rem] sm:gap-3 sm:px-6 sm:py-1">
@@ -55,8 +66,17 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
             /
           </span>
           <span className="hidden truncate text-xs font-semibold text-teal-900 dark:text-teal-300 md:inline">
-            {t.offlineLocalLabel}
+            {isGoogleMode ? accountLabel : t.offlineLocalLabel}
           </span>
+          {isGoogleMode && googleProfile?.photoURL && (
+            <img
+              src={googleProfile.photoURL}
+              alt=""
+              aria-hidden="true"
+              referrerPolicy="no-referrer"
+              className="hidden h-6 w-6 rounded-full border border-slate-200/80 object-cover dark:border-white/15 md:inline-block shrink-0"
+            />
+          )}
         </div>
 
         <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
@@ -102,17 +122,31 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={onLockNow}
-            data-header-lock-now="true"
-            className="group inline-flex min-h-[46px] sm:min-h-[44px] items-center justify-center rounded-xl pl-0.5 sm:pl-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 shrink-0"
-          >
-            <span className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-red-300/80 dark:border-red-400/30 bg-red-50/90 dark:bg-red-500/14 px-2.5 sm:px-3 text-[13px] sm:text-xs font-semibold text-red-700 dark:text-red-300 transition-colors group-hover:bg-red-100 group-hover:border-red-400/80 dark:group-hover:bg-red-500/22 whitespace-nowrap">
-              <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{t.lockNow}</span>
-            </span>
-          </button>
+          {isGoogleMode ? (
+            <button
+              type="button"
+              onClick={onSignOutGoogle ?? onLockNow}
+              data-header-google-signout="true"
+              className="group inline-flex min-h-[46px] sm:min-h-[44px] items-center justify-center rounded-xl pl-0.5 sm:pl-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 shrink-0"
+            >
+              <span className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-300/80 dark:border-white/15 bg-white/85 dark:bg-slate-800/85 px-2.5 sm:px-3 text-[13px] sm:text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors group-hover:bg-white dark:group-hover:bg-slate-800 whitespace-nowrap">
+                <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t.googleSignOutCta}</span>
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onLockNow}
+              data-header-lock-now="true"
+              className="group inline-flex min-h-[46px] sm:min-h-[44px] items-center justify-center rounded-xl pl-0.5 sm:pl-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 shrink-0"
+            >
+              <span className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-red-300/80 dark:border-red-400/30 bg-red-50/90 dark:bg-red-500/14 px-2.5 sm:px-3 text-[13px] sm:text-xs font-semibold text-red-700 dark:text-red-300 transition-colors group-hover:bg-red-100 group-hover:border-red-400/80 dark:group-hover:bg-red-500/22 whitespace-nowrap">
+                <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t.lockNow}</span>
+              </span>
+            </button>
+          )}
         </div>
       </div>
     </header>

@@ -1097,6 +1097,114 @@ export interface Translations {
   bulkUndoExpiredNotice: string;
   bulkUndoSuccessToast: (removedCount: number, restoredCount: number) => string;
   bulkUndoFailedError: string;
+
+  // Login Choice & Google-Mode Isolation
+  loginChoiceSectionLabel: string;
+  continueWithGoogleCta: string;
+  continueOfflineCta: string;
+  googleModeBadgeLabel: string;
+  googleGateTitle: string;
+  googleGatePreviewNotice: string;
+  googleGateNoPasswordNote: string;
+  googleGateOfflineSafeNote: string;
+  googleGateBackOfflineCta: string;
+  googleSignOutCta: string;
+  googleSwitchOfflineCta: string;
+  googleAccountSectionTitle: string;
+  googleAccountIsolationNote: string;
+  googleSignOutToast: string;
+
+  // Offline AI Import
+  aiImportSectionTitle: string;
+  aiImportSectionSubtitle: string;
+  aiImportBadgeLocalFallback: string;
+  aiImportPrivacyWarningTitle: string;
+  aiImportPrivacyWarningBody: string;
+  aiImportPreviewEngineNotice: string;
+  aiImportTabListAria: string;
+  aiImportTabPaste: string;
+  aiImportTabFile: string;
+  aiImportTabPhoto: string;
+  aiImportPasteLabel: string;
+  aiImportPastePlaceholder: string;
+  aiImportAnalyzeCta: string;
+  aiImportAnalyzingCta: string;
+  aiImportFileLabel: string;
+  aiImportFileHint: string;
+  aiImportChooseFileCta: string;
+  aiImportPhotoLabel: string;
+  aiImportPhotoHint: string;
+  aiImportChoosePhotoCta: string;
+  aiImportTakePhotoCta: string;
+  aiImportPhotoPreviewNoticeTitle: string;
+  aiImportPhotoPreviewNoticeBody: string;
+  aiImportErrorEmpty: string;
+  aiImportErrorTooLarge: string;
+  aiImportErrorUnsupportedFile: string;
+  aiImportErrorInvalidJson: string;
+  aiImportErrorNoEntries: string;
+  aiImportErrorImageTooLarge: string;
+  aiImportErrorUnsupportedImage: string;
+  aiImportPreviewTitle: string;
+  aiImportPreviewSubtitle: (count: number) => string;
+  aiImportPreviewSummary: (ready: number, duplicates: number, uncertain: number) => string;
+  aiImportTruncatedNotice: (maxCount: number) => string;
+  aiImportDuplicateBadge: string;
+  aiImportUncertainBadge: string;
+  aiImportCategoryLabel: string;
+  aiImportTitleFieldLabel: string;
+  aiImportIdentityFieldLabel: string;
+  aiImportSecretFieldLabel: string;
+  aiImportWebsiteFieldLabel: string;
+  aiImportNotesFieldLabel: string;
+  aiImportRemoveItemCta: string;
+  aiImportRemoveItemAria: (title: string) => string;
+  aiImportNothingSavedYetNote: string;
+  aiImportCancelCta: string;
+  aiImportConfirmSaveCta: (count: number) => string;
+  aiImportSavingCta: string;
+  aiImportSuccessTitle: string;
+  aiImportSuccessSummary: (count: number) => string;
+  aiImportImportedToast: (count: number) => string;
+  aiImportFailedError: string;
+  googleSigningInCta: string;
+  googleSignedInToast: (accountLabel: string) => string;
+  googleErrorPopupClosed: string;
+  googleErrorPopupBlocked: string;
+  googleErrorUnauthorizedDomain: string;
+  googleErrorNetwork: string;
+  googleErrorProviderNotEnabled: string;
+  googleErrorUnknown: string;
+  googleErrorTimeout: string;
+  googleDeviceLocalBadge: string;
+  googleLocalLabel: string;
+  googleDeviceLocalStorageNote: string;
+  settingsCatSecurityDescGoogle: string;
+  onboardingBadgeGoogle: string;
+  onboardingGoogleSteps: {
+    deviceLocal: { title: string; body: string };
+    browserData: { title: string; body: string };
+  };
+  checklistHomeSubtitleGoogle: string;
+  checklistSettingsSubtitleGoogle: string;
+  checklistAllCoreDoneGoogle: string;
+  checklistGooglePersistentUnsupportedDesc: string;
+  checklistGoogleFirstEntryDoneDesc: string;
+  checklistGoogleFirstEntryNeedBothDesc: string;
+  checklistGoogleFirstEntryNeed2faDesc: string;
+  storageCaveatBodyGoogle: string;
+  storagePersistDeniedNoticeGoogle: string;
+  storagePersistUnsupportedNoticeGoogle: string;
+  aiImportBadgeReady: string;
+  aiImportEngineNoticeReady: string;
+  aiImportPhotoReadyNote: string;
+  aiImportAnalyzePhotoCta: string;
+  aiImportPhotoErrorNotConfigured: string;
+  aiImportPhotoErrorQuotaExceeded: string;
+  aiImportPhotoErrorBillingOrKey: string;
+  aiImportPhotoErrorRateLimited: string;
+  aiImportPhotoErrorFailed: string;
+  aiImportStartAnotherCta: string;
 }
 
 const en: Translations = {
@@ -2499,6 +2607,154 @@ const en: Translations = {
   bulkUndoSuccessToast: (removedCount: number, restoredCount: number) =>
     `Bulk change undone: ${removedCount} removed, ${restoredCount} restored.`,
   bulkUndoFailedError: 'Could not undo the bulk change. Your vault remains unchanged.',
+
+  // Login Choice & Google-Mode Isolation
+  loginChoiceSectionLabel: 'Choose how to continue',
+  continueWithGoogleCta: 'Continue with Google',
+  continueOfflineCta: 'Continue Offline',
+  googleModeBadgeLabel: 'Google Account Mode',
+  googleGateTitle: 'Google Sign-In is unavailable in Preview',
+  googleGatePreviewNotice:
+    'Google or Firebase authentication is not configured in this AI Studio Preview environment. Real Google sign-in requires external OAuth/Firebase credentials outside Preview.',
+  googleGateNoPasswordNote:
+    'MSI LOCK will never ask for or store your Google password.',
+  googleGateOfflineSafeNote:
+    'Your existing Offline local vault stays completely separate and untouched.',
+  googleGateBackOfflineCta: 'Continue Offline',
+  googleSignOutCta: 'Sign Out',
+  googleSwitchOfflineCta: 'Switch to Offline',
+  googleAccountSectionTitle: 'Google Session',
+  googleAccountIsolationNote:
+    'Google mode stays isolated from your Offline local vault. Signing out or switching back never deletes or changes your offline vault.',
+  googleSignOutToast: 'Signed out of Google mode. Your Offline vault is untouched.',
+
+  // Offline AI Import
+  aiImportSectionTitle: 'AI Import',
+  aiImportSectionSubtitle:
+    'Extract candidate entries from pasted text, a text/CSV/JSON file, or a photo—review and edit every item before saving.',
+  aiImportBadgeLocalFallback: 'Local Parser · Preview',
+  aiImportPrivacyWarningTitle: 'Sensitive data notice',
+  aiImportPrivacyWarningBody:
+    'Pasted text, uploaded files, or photos may contain passwords, PINs, or private account details. Review carefully before importing.',
+  aiImportPreviewEngineNotice:
+    'Cloud Gemini AI is not configured in this Preview. Paste and text/CSV/JSON files are parsed locally on your device without sending data anywhere.',
+  aiImportTabListAria: 'AI Import input source',
+  aiImportTabPaste: 'Paste Text',
+  aiImportTabFile: 'Upload File',
+  aiImportTabPhoto: 'Photo / Camera',
+  aiImportPasteLabel: 'Paste accounts, notes, CSV, or JSON',
+  aiImportPastePlaceholder:
+    'Example:\nPlatform: GitHub\nUsername: demo-user\nURL: https://github.com\nNotes: Work repo',
+  aiImportAnalyzeCta: 'Extract & Review',
+  aiImportAnalyzingCta: 'Analyzing…',
+  aiImportFileLabel: 'Choose a .txt, .csv, or .json file (max 2 MB)',
+  aiImportFileHint: 'Only plain text (.txt), CSV (.csv), and JSON (.json) files up to 2 MB are supported.',
+  aiImportChooseFileCta: 'Choose File',
+  aiImportPhotoLabel: 'Upload a photo or capture with camera (max 5 MB)',
+  aiImportPhotoHint: 'Supports JPG, PNG, WebP, GIF, or HEIC images up to 5 MB.',
+  aiImportChoosePhotoCta: 'Choose Photo',
+  aiImportTakePhotoCta: 'Take Photo',
+  aiImportPhotoPreviewNoticeTitle: 'Photo extraction requires configured Gemini AI',
+  aiImportPhotoPreviewNoticeBody:
+    'Photo/OCR extraction is unavailable in this Preview because no Gemini AI service is configured. MSI LOCK will never fake photo extraction or invent credentials—use Paste Text or Upload File instead.',
+  aiImportErrorEmpty: 'Add text or choose a non-empty file before analyzing.',
+  aiImportErrorTooLarge: 'Input is too large. Keep files under 2 MB and pasted text under 200,000 characters.',
+  aiImportErrorUnsupportedFile: 'Unsupported file format. Please choose a .txt, .csv, or .json file.',
+  aiImportErrorInvalidJson: 'Could not read that JSON file. Check its syntax and try again.',
+  aiImportErrorNoEntries: 'No candidate entries could be detected from that input.',
+  aiImportErrorImageTooLarge: 'Photo is too large. Choose an image smaller than 5 MB.',
+  aiImportErrorUnsupportedImage: 'Unsupported image format. Choose a JPG, PNG, WebP, GIF, or HEIC photo.',
+  aiImportPreviewTitle: 'Review & Edit Before Saving',
+  aiImportPreviewSubtitle: (count: number) =>
+    `${count} candidate ${count === 1 ? 'entry' : 'entries'} extracted. Edit categories or fields, or remove items below.`,
+  aiImportPreviewSummary: (ready: number, duplicates: number, uncertain: number) =>
+    `${ready} ready · ${duplicates} duplicate · ${uncertain} uncertain`,
+  aiImportTruncatedNotice: (maxCount: number) =>
+    `Showing the first ${maxCount} extracted entries for safe review.`,
+  aiImportDuplicateBadge: 'Possible duplicate',
+  aiImportUncertainBadge: 'Needs review',
+  aiImportCategoryLabel: 'Category',
+  aiImportTitleFieldLabel: 'Title',
+  aiImportIdentityFieldLabel: 'Email / Username / Account',
+  aiImportSecretFieldLabel: 'Password / PIN / Secret',
+  aiImportWebsiteFieldLabel: 'Website URL',
+  aiImportNotesFieldLabel: 'Notes',
+  aiImportRemoveItemCta: 'Remove',
+  aiImportRemoveItemAria: (title: string) => `Remove ${title} from import preview`,
+  aiImportNothingSavedYetNote:
+    'Nothing is saved to your vault until you tap Confirm & Save. Cancel discards this preview.',
+  aiImportCancelCta: 'Cancel',
+  aiImportConfirmSaveCta: (count: number) =>
+    `Confirm & Save (${count})`,
+  aiImportSavingCta: 'Saving…',
+  aiImportSuccessTitle: 'AI Import Complete',
+  aiImportSuccessSummary: (count: number) =>
+    `Saved ${count} ${count === 1 ? 'entry' : 'entries'} to your encrypted local vault.`,
+  aiImportImportedToast: (count: number) =>
+    `Imported ${count} ${count === 1 ? 'entry' : 'entries'} via AI Import`,
+  aiImportFailedError: 'Could not save imported entries. Your vault remains unchanged.',
+  googleSigningInCta: 'Signing in with Google…',
+  googleSignedInToast: (accountLabel: string) => `Signed in with Google (${accountLabel})`,
+  googleErrorPopupClosed: 'Google sign-in popup was closed before completing. You can try again or continue offline.',
+  googleErrorPopupBlocked: 'Popup was blocked by the browser. Allow popups for this site or try again to continue with redirect.',
+  googleErrorUnauthorizedDomain: 'This domain is not yet authorized in Firebase Auth. Contact the owner or continue offline.',
+  googleErrorNetwork: 'Network error during Google sign-in. Check your connection or continue offline.',
+  googleErrorProviderNotEnabled: 'Google sign-in provider is not enabled on this Firebase project.',
+  googleErrorUnknown: 'Could not complete Google sign-in right now. Try again or continue offline.',
+  googleErrorTimeout:
+    'Google sign-in did not confirm completion in time. Tap Continue with Google to retry or continue offline.',
+  googleDeviceLocalBadge: 'Device-Local Encrypted',
+  googleLocalLabel: 'Google Account · Device-Local Encrypted',
+  googleDeviceLocalStorageNote:
+    'Entries saved in Google mode are encrypted on this device with a non-extractable WebCrypto AES-256-GCM key in an isolated database. Plaintext passwords are never stored in Firestore or cloud-synced.',
+  settingsCatSecurityDescGoogle: 'Checklist, password health, and clipboard auto-clear',
+  onboardingBadgeGoogle: 'Quick Start · Google Mode',
+  onboardingGoogleSteps: {
+    deviceLocal: {
+      title: '1. Device-local encrypted Google session',
+      body: 'Entries saved while signed in with Google are encrypted on this device with a non-extractable AES-256-GCM key in a separate database. Plaintext passwords are never uploaded to Firestore or cloud-synced.',
+    },
+    browserData: {
+      title: '2. Clearing browser site data deletes device-local entries',
+      body: 'Because your Google-mode vault stays encrypted inside this browser’s IndexedDB, clearing site data or uninstalling the browser removes it. Enabling persistent storage helps protect local data.',
+    },
+  },
+  checklistHomeSubtitleGoogle:
+    'Complete these device-local protection steps for your Google-mode vault.',
+  checklistSettingsSubtitleGoogle:
+    'Live status derived strictly from your device-local Google session settings—no secrets stored.',
+  checklistAllCoreDoneGoogle: 'All active device-local protections are complete.',
+  checklistGooglePersistentUnsupportedDesc:
+    'Your browser does not expose persistent storage requests; avoid clearing browser site data.',
+  checklistGoogleFirstEntryDoneDesc:
+    'You have both vault entries and 2FA codes saved in this device-local session.',
+  checklistGoogleFirstEntryNeedBothDesc:
+    'Save a login or note and add a 2FA authenticator to this device-local session.',
+  checklistGoogleFirstEntryNeed2faDesc:
+    'Entry saved — add a TOTP 2FA code whenever you are ready.',
+  storageCaveatBodyGoogle:
+    'Device-local IndexedDB data is isolated to this browser and domain. Clearing site data, uninstalling the browser, or Safari’s 7-day unused-origin eviction (when not installed to the Home Screen) can remove local storage. Installing MSI LOCK as a PWA and granting persistent storage helps protect your data.',
+  storagePersistDeniedNoticeGoogle:
+    'Browser kept best-effort storage for now. Installing MSI LOCK as a PWA helps protect your device-local encrypted vault.',
+  storagePersistUnsupportedNoticeGoogle:
+    'Persistent storage requests are not supported by this browser. Avoid clearing browser site data for MSI LOCK.',
+  aiImportBadgeReady: 'Local Parser · Gemini Photo',
+  aiImportEngineNoticeReady:
+    'Pasted text and .txt/.csv/.json files are parsed locally on your device. Photo extraction uses server-side Gemini vision only after you tap Extract from Photo (images are never stored).',
+  aiImportPhotoReadyNote:
+    'Nothing is uploaded when you select a photo. Tap Extract from Photo to analyze it with Gemini vision and review every item before saving.',
+  aiImportAnalyzePhotoCta: 'Extract from Photo',
+  aiImportPhotoErrorNotConfigured:
+    'Server-side Gemini photo extraction is not configured in this environment. Use Paste Text or Upload File instead.',
+  aiImportPhotoErrorQuotaExceeded:
+    'Free-tier Gemini quota has been reached for now. Wait a moment and try again, or use Paste Text / Upload File.',
+  aiImportPhotoErrorBillingOrKey:
+    'Gemini API key or free-tier access is unavailable right now. No billing was enabled; use Paste Text or Upload File instead.',
+  aiImportPhotoErrorRateLimited:
+    'Too many photo extraction requests in a short time. Please wait a minute and try again.',
+  aiImportPhotoErrorFailed:
+    'Could not analyze that photo right now. Try a clearer image or use Paste Text / Upload File.',
+  aiImportStartAnotherCta: 'Import More',
 };
 
 const bn: Translations = {
@@ -3899,6 +4155,154 @@ const bn: Translations = {
   bulkUndoSuccessToast: (removedCount: number, restoredCount: number) =>
     `বাল্ক পরিবর্তন আনডু হয়েছে: ${toBanglaDigits(removedCount)}টি সরানো, ${toBanglaDigits(restoredCount)}টি পুনরুদ্ধার।`,
   bulkUndoFailedError: 'বাল্ক পরিবর্তন আনডু করা যায়নি। আপনার ভল্ট অপরিবর্তিত রয়েছে।',
+
+  // Login Choice & Google-Mode Isolation
+  loginChoiceSectionLabel: 'চালিয়ে যাওয়ার মাধ্যম বেছে নিন',
+  continueWithGoogleCta: 'Google দিয়ে চালিয়ে যান',
+  continueOfflineCta: 'অফলাইনে চালিয়ে যান',
+  googleModeBadgeLabel: 'Google অ্যাকাউন্ট মোড',
+  googleGateTitle: 'এই প্রিভিউতে Google সাইন-ইন উপলব্ধ নয়',
+  googleGatePreviewNotice:
+    'এই AI Studio প্রিভিউ পরিবেশে Google বা Firebase অথেনটিকেশন কনফিগার করা নেই। প্রকৃত Google সাইন-ইনের জন্য প্রিভিউর বাইরে OAuth/Firebase কনফিগারেশন প্রয়োজন।',
+  googleGateNoPasswordNote:
+    'MSI LOCK কখনোই আপনার Google পাসওয়ার্ড চাইবে না বা সংরক্ষণ করবে না।',
+  googleGateOfflineSafeNote:
+    'আপনার বিদ্যমান অফলাইন লোকাল ভল্ট সম্পূর্ণ আলাদা ও অক্ষত থাকবে।',
+  googleGateBackOfflineCta: 'অফলাইনে চালিয়ে যান',
+  googleSignOutCta: 'সাইন আউট',
+  googleSwitchOfflineCta: 'অফলাইন মোডে ফিরুন',
+  googleAccountSectionTitle: 'Google সেশন',
+  googleAccountIsolationNote:
+    'Google মোড আপনার অফলাইন লোকাল ভল্ট থেকে সম্পূর্ণ আলাদা। সাইন আউট বা মোড পরিবর্তন করলে অফলাইন ভল্ট কখনো মুছবে বা বদলাবে না।',
+  googleSignOutToast: 'Google মোড থেকে সাইন আউট হয়েছে। আপনার অফলাইন ভল্ট অক্ষত আছে।',
+
+  // Offline AI Import
+  aiImportSectionTitle: 'AI ইমপোর্ট',
+  aiImportSectionSubtitle:
+    'পেস্ট করা টেক্সট, টেক্সট/CSV/JSON ফাইল বা ছবি থেকে এন্ট্রি তৈরি করুন—সংরক্ষণের আগে প্রতিটি তথ্য যাচাই ও সম্পাদনা করুন।',
+  aiImportBadgeLocalFallback: 'লোকাল পার্সার · প্রিভিউ',
+  aiImportPrivacyWarningTitle: 'সংবেদনশীল তথ্যের সতর্কতা',
+  aiImportPrivacyWarningBody:
+    'পেস্ট করা টেক্সট, আপলোড করা ফাইল বা ছবিতে পাসওয়ার্ড, পিন বা ব্যক্তিগত তথ্য থাকতে পারে। ইমপোর্ট করার আগে সতর্কতার সাথে যাচাই করুন।',
+  aiImportPreviewEngineNotice:
+    'এই প্রিভিউতে ক্লাউড Gemini AI কনফিগার করা নেই। পেস্ট ও টেক্সট/CSV/JSON ফাইল কোনো সার্ভারে না পাঠিয়ে সরাসরি আপনার ডিভাইসে পার্স করা হয়।',
+  aiImportTabListAria: 'AI ইমপোর্ট ইনপুট মাধ্যম',
+  aiImportTabPaste: 'টেক্সট পেস্ট',
+  aiImportTabFile: 'ফাইল আপলোড',
+  aiImportTabPhoto: 'ছবি / ক্যামেরা',
+  aiImportPasteLabel: 'অ্যাকাউন্ট, নোট, CSV বা JSON পেস্ট করুন',
+  aiImportPastePlaceholder:
+    'উদাহরণ:\nপ্ল্যাটফর্ম: GitHub\nইউজারনেম: demo-user\nওয়েবসাইট: https://github.com\nনোট: কাজের অ্যাকাউন্ট',
+  aiImportAnalyzeCta: 'বিশ্লেষণ ও যাচাই করুন',
+  aiImportAnalyzingCta: 'বিশ্লেষণ হচ্ছে…',
+  aiImportFileLabel: '.txt, .csv বা .json ফাইল বাছাই করুন (সর্বোচ্চ ২ MB)',
+  aiImportFileHint: 'শুধুমাত্র .txt, .csv এবং .json ফাইল (সর্বোচ্চ ২ MB) সমর্থিত।',
+  aiImportChooseFileCta: 'ফাইল বাছাই করুন',
+  aiImportPhotoLabel: 'ছবি আপলোড করুন বা ক্যামেরায় তুলুন (সর্বোচ্চ ৫ MB)',
+  aiImportPhotoHint: 'সর্বোচ্চ ৫ MB পর্যন্ত JPG, PNG, WebP, GIF বা HEIC ছবি সমর্থিত।',
+  aiImportChoosePhotoCta: 'ছবি বাছাই করুন',
+  aiImportTakePhotoCta: 'ছবি তুলুন',
+  aiImportPhotoPreviewNoticeTitle: 'ছবি থেকে তথ্য তুলতে কনফিগার করা Gemini AI প্রয়োজন',
+  aiImportPhotoPreviewNoticeBody:
+    'এই প্রিভিউতে Gemini AI সার্ভিস কনফিগার না থাকায় ছবি/OCR বিশ্লেষণ করা যাচ্ছে না। MSI LOCK কখনো ভুয়া ডেটা তৈরি করে না—এর বদলে টেক্সট পেস্ট বা ফাইল আপলোড ব্যবহার করুন।',
+  aiImportErrorEmpty: 'বিশ্লেষণের আগে কিছু টেক্সট লিখুন বা একটি ফাইল বাছাই করুন।',
+  aiImportErrorTooLarge: 'ইনপুট অনেক বড়। ফাইল ২ MB এবং টেক্সট ২,০০,০০০ অক্ষরের মধ্যে রাখুন।',
+  aiImportErrorUnsupportedFile: 'অসমর্থিত ফাইল ফরম্যাট। অনুগ্রহ করে .txt, .csv বা .json ফাইল বাছাই করুন।',
+  aiImportErrorInvalidJson: 'JSON ফাইলটি পড়া যায়নি। ফরম্যাট যাচাই করে আবার চেষ্টা করুন।',
+  aiImportErrorNoEntries: 'এই ইনপুট থেকে কোনো এন্ট্রি শনাক্ত করা যায়নি।',
+  aiImportErrorImageTooLarge: 'ছবিটি অনেক বড়। ৫ MB-এর কম আকারের ছবি বাছাই করুন।',
+  aiImportErrorUnsupportedImage: 'অসমর্থিত ছবির ফরম্যাট। JPG, PNG, WebP, GIF বা HEIC ছবি বাছাই করুন।',
+  aiImportPreviewTitle: 'সংরক্ষণের আগে যাচাই ও সম্পাদনা করুন',
+  aiImportPreviewSubtitle: (count: number) =>
+    `${toBanglaDigits(count)}টি সম্ভাব্য এন্ট্রি পাওয়া গেছে। নিচে ক্যাটাগরি বা তথ্য সম্পাদনা করুন অথবা বাদ দিন।`,
+  aiImportPreviewSummary: (ready: number, duplicates: number, uncertain: number) =>
+    `${toBanglaDigits(ready)}টি প্রস্তুত · ${toBanglaDigits(duplicates)}টি ডুপ্লিকেট · ${toBanglaDigits(uncertain)}টি অনিশ্চিত`,
+  aiImportTruncatedNotice: (maxCount: number) =>
+    `নিরাপদ পর্যালোচনার জন্য প্রথম ${toBanglaDigits(maxCount)}টি এন্ট্রি দেখানো হচ্ছে।`,
+  aiImportDuplicateBadge: 'সম্ভাব্য ডুপ্লিকেট',
+  aiImportUncertainBadge: 'যাচাই প্রয়োজন',
+  aiImportCategoryLabel: 'ক্যাটাগরি',
+  aiImportTitleFieldLabel: 'শিরোনাম',
+  aiImportIdentityFieldLabel: 'ইমেইল / ইউজারনেম / অ্যাকাউন্ট',
+  aiImportSecretFieldLabel: 'পাসওয়ার্ড / পিন / সিক্রেট',
+  aiImportWebsiteFieldLabel: 'ওয়েবসাইট লিংক',
+  aiImportNotesFieldLabel: 'নোট',
+  aiImportRemoveItemCta: 'বাদ দিন',
+  aiImportRemoveItemAria: (title: string) => `ইমপোর্ট প্রিভিউ থেকে ${toBanglaDigits(title)} বাদ দিন`,
+  aiImportNothingSavedYetNote:
+    'নিশ্চিত ও সংরক্ষণ বাটনে ট্যাপ না করা পর্যন্ত ভল্টে কিছুই সংরক্ষণ হবে না। বাতিল করলে প্রিভিউ মুছে যাবে।',
+  aiImportCancelCta: 'বাতিল',
+  aiImportConfirmSaveCta: (count: number) =>
+    `নিশ্চিত ও সংরক্ষণ (${toBanglaDigits(count)})`,
+  aiImportSavingCta: 'সংরক্ষণ হচ্ছে…',
+  aiImportSuccessTitle: 'AI ইমপোর্ট সম্পন্ন হয়েছে',
+  aiImportSuccessSummary: (count: number) =>
+    `${toBanglaDigits(count)}টি এন্ট্রি আপনার এনক্রিপ্টেড লোকাল ভল্টে সংরক্ষিত হয়েছে।`,
+  aiImportImportedToast: (count: number) =>
+    `AI ইমপোর্টের মাধ্যমে ${toBanglaDigits(count)}টি এন্ট্রি যোগ হয়েছে`,
+  aiImportFailedError: 'ইমপোর্ট করা এন্ট্রি সংরক্ষণ করা যায়নি। আপনার ভল্ট অপরিবর্তিত আছে।',
+  googleSigningInCta: 'Google দিয়ে সাইন ইন হচ্ছে…',
+  googleSignedInToast: (accountLabel: string) => `Google দিয়ে সাইন ইন সম্পন্ন (${toBanglaDigits(accountLabel)})`,
+  googleErrorPopupClosed: 'Google সাইন ইন পপআপ সম্পন্ন হওয়ার আগেই বন্ধ হয়ে গেছে। আবার চেষ্টা করুন অথবা অফলাইনে চালিয়ে যান।',
+  googleErrorPopupBlocked: 'ব্রাউজার সাইন ইন পপআপ ব্লক করেছে। পপআপ অনুমতি দিন অথবা আবার চেষ্টা করুন।',
+  googleErrorUnauthorizedDomain: 'এই ডোমেইনটি এখনো Firebase Auth-এ অনুমোদিত নয়। অফলাইনে চালিয়ে যান।',
+  googleErrorNetwork: 'Google সাইন ইনের সময় নেটওয়ার্ক সমস্যা হয়েছে। ইন্টারনেট যাচাই করুন অথবা অফলাইনে চালিয়ে যান।',
+  googleErrorProviderNotEnabled: 'এই Firebase প্রজেক্টে Google সাইন ইন প্রোভাইডার চালু নেই।',
+  googleErrorUnknown: 'এই মুহূর্তে Google সাইন ইন সম্পন্ন করা যায়নি। আবার চেষ্টা করুন অথবা অফলাইনে চালিয়ে যান।',
+  googleErrorTimeout:
+    'নির্দিষ্ট সময়ের মধ্যে Google সাইন ইন নিশ্চিত হয়নি। আবার চেষ্টা করতে Google দিয়ে চালিয়ে যান ট্যাপ করুন অথবা অফলাইনে চালিয়ে যান।',
+  googleDeviceLocalBadge: 'ডিভাইস-লোকাল এনক্রিপ্টেড',
+  googleLocalLabel: 'গুগল অ্যাকাউন্ট · ডিভাইস-লোকাল এনক্রিপ্টেড',
+  googleDeviceLocalStorageNote:
+    'Google মোডে সংরক্ষিত এন্ট্রিগুলো আপনার ডিভাইসে আলাদা ডেটাবেসে নন-এক্সট্র্যাক্টেবল WebCrypto AES-256-GCM কী দিয়ে এনক্রিপ্ট থাকে। প্লেইনটেক্সট পাসওয়ার্ড কখনো Firestore বা ক্লাউডে সংরক্ষিত বা সিঙ্ক হয় না।',
+  settingsCatSecurityDescGoogle: 'চেকলিস্ট, পাসওয়ার্ড হেলথ এবং ক্লিপবোর্ড অটো-ক্লিয়ার',
+  onboardingBadgeGoogle: 'শুরু করার গাইড · গুগল মোড',
+  onboardingGoogleSteps: {
+    deviceLocal: {
+      title: '১. ডিভাইস-লোকাল এনক্রিপ্টেড গুগল সেশন',
+      body: 'গুগল অ্যাকাউন্টে সাইন ইন অবস্থায় সংরক্ষিত এন্ট্রিগুলো আলাদা ডেটাবেসে নন-এক্সট্র্যাক্টেবল AES-256-GCM কী দিয়ে এই ডিভাইসে এনক্রিপ্ট থাকে। প্লেইনটেক্সট পাসওয়ার্ড কখনো Firestore বা ক্লাউডে আপলোড বা সিঙ্ক হয় না।',
+    },
+    browserData: {
+      title: '২. ব্রাউজার সাইট ডেটা মুছলে ডিভাইস-লোকাল তথ্য মুছে যাবে',
+      body: 'আপনার গুগল-মোড ভল্ট এই ব্রাউজারের IndexedDB-তে এনক্রিপ্টেড থাকে, তাই সাইট ডেটা পরিষ্কার করলে বা ব্রাউজার আনইনস্টল করলে তা মুছে যাবে। পারসিস্টেন্ট স্টোরেজ চালু রাখলে স্থানীয় ডেটা সুরক্ষিত থাকে।',
+    },
+  },
+  checklistHomeSubtitleGoogle:
+    'আপনার গুগল-মোড ভল্ট সুরক্ষিত রাখতে এই ডিভাইস-লোকাল সুরক্ষা ধাপগুলো সম্পন্ন করুন।',
+  checklistSettingsSubtitleGoogle:
+    'আপনার ডিভাইস-লোকাল গুগল সেশনের সেটিংস থেকে সরাসরি নির্ণীত—কোনো গোপন তথ্য সংরক্ষণ করা হয় না।',
+  checklistAllCoreDoneGoogle: 'সব মূল ডিভাইস-লোকাল সুরক্ষা সক্রিয় আছে।',
+  checklistGooglePersistentUnsupportedDesc:
+    'এই ব্রাউজার পারসিস্টেন্ট স্টোরেজ অনুরোধ সমর্থন করে না; ব্রাউজার সাইট ডেটা মুছা এড়িয়ে চলুন।',
+  checklistGoogleFirstEntryDoneDesc:
+    'এই ডিভাইস-লোকাল সেশনে আপনার ভল্ট এন্ট্রি ও ২এফএ কোড উভয়ই সংরক্ষিত আছে।',
+  checklistGoogleFirstEntryNeedBothDesc:
+    'এই ডিভাইস-লোকাল সেশনে একটি লগইন বা নোট এবং একটি ২এফএ কোড যোগ করুন।',
+  checklistGoogleFirstEntryNeed2faDesc:
+    'এন্ট্রি সংরক্ষিত হয়েছে — প্রয়োজন অনুযায়ী একটি ২এফএ কোড যোগ করুন।',
+  storageCaveatBodyGoogle:
+    'ডিভাইস-লোকাল IndexedDB ডেটা কেবল এই ব্রাউজার ও ডোমেইনে সীমাবদ্ধ। সাইট ডেটা পরিষ্কার করলে, ব্রাউজার আনইনস্টল করলে বা Safari-তে ৭ দিন অব্যবহৃত থাকলে (হোম স্ক্রিনে ইনস্টল না থাকলে) স্থানীয় ডেটা মুছে যেতে পারে। MSI LOCK PWA হিসেবে ইনস্টল করা ও পারসিস্টেন্ট স্টোরেজ চালু রাখা ডেটা সুরক্ষায় সহায়তা করে।',
+  storagePersistDeniedNoticeGoogle:
+    'ব্রাউজার আপাতত সাধারণ স্টোরেজ রেখেছে। MSI LOCK PWA হিসেবে ইনস্টল করলে আপনার ডিভাইস-লোকাল এনক্রিপ্টেড ভল্ট সুরক্ষিত থাকে।',
+  storagePersistUnsupportedNoticeGoogle:
+    'এই ব্রাউজার পারসিস্টেন্ট স্টোরেজ অনুরোধ সমর্থন করে না। MSI LOCK-এর ব্রাউজার সাইট ডেটা মুছা এড়িয়ে চলুন।',
+  aiImportBadgeReady: 'লোকাল পার্সার · Gemini ছবি',
+  aiImportEngineNoticeReady:
+    'পেস্ট করা টেক্সট ও .txt/.csv/.json ফাইল সরাসরি আপনার ডিভাইসে পার্স হয়। ছবির তথ্য কেবল আপনি “ছবি থেকে তথ্য তুলুন” ট্যাপ করলেই সার্ভার-সাইড Gemini ভিশনে বিশ্লেষিত হয় (ছবি সংরক্ষণ করা হয় না)।',
+  aiImportPhotoReadyNote:
+    'ছবি বাছাই করলেই তা আপলোড হয় না। বিশ্লেষণের জন্য “ছবি থেকে তথ্য তুলুন” ট্যাপ করুন এবং সংরক্ষণের আগে প্রতিটি এন্ট্রি যাচাই করুন।',
+  aiImportAnalyzePhotoCta: 'ছবি থেকে তথ্য তুলুন',
+  aiImportPhotoErrorNotConfigured:
+    'এই পরিবেশে সার্ভার-সাইড Gemini ছবি বিশ্লেষণ কনফিগার করা নেই। এর বদলে টেক্সট পেস্ট বা ফাইল আপলোড ব্যবহার করুন।',
+  aiImportPhotoErrorQuotaExceeded:
+    'এই মুহূর্তে Gemini ফ্রি-টিয়ার কোটা পূর্ণ হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন অথবা টেক্সট পেস্ট / ফাইল আপলোড ব্যবহার করুন।',
+  aiImportPhotoErrorBillingOrKey:
+    'Gemini API কী বা ফ্রি-টিয়ার অ্যাক্সেস এখন পাওয়া যাচ্ছে না। কোনো বিলিং চালু করা হয়নি; টেক্সট পেস্ট বা ফাইল আপলোড ব্যবহার করুন।',
+  aiImportPhotoErrorRateLimited:
+    'অল্প সময়ে অনেকবার ছবি বিশ্লেষণের অনুরোধ পাঠানো হয়েছে। অনুগ্রহ করে এক মিনিট অপেক্ষা করে আবার চেষ্টা করুন।',
+  aiImportPhotoErrorFailed:
+    'এই মুহূর্তে ছবিটি বিশ্লেষণ করা যায়নি। আরও স্পষ্ট ছবি দিন অথবা টেক্সট পেস্ট / ফাইল আপলোড ব্যবহার করুন।',
+  aiImportStartAnotherCta: 'আরও ইমপোর্ট করুন',
 };
 
 export function getTranslations(lang: AppLanguage): Translations {

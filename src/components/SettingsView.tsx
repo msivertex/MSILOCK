@@ -12,12 +12,15 @@ import {
   EyeOff,
   FileText,
   Fingerprint,
+  Globe,
+  HardDrive,
   HardDriveDownload,
   HelpCircle,
   History,
   Info,
   KeyRound,
   Lock,
+  LogOut,
   Mail,
   MapPin,
   Moon,
@@ -48,6 +51,13 @@ import {
   toBanglaDigits,
   type Translations,
 } from '../i18n/translations';
+import {
+  canAccessSettingsCategoryInAuthMode,
+  getAuthFeatureVisibility,
+  isChecklistItemVisibleInAuthMode,
+  type AuthMode,
+  type GoogleSessionProfile,
+} from '../security/authMode';
 import { checkBiometricSupport } from '../security/biometrics';
 import { evaluatePasswordStrength } from '../security/crypto';
 import type { VaultPasswordHealthSummary } from '../security/passwordTools';
@@ -129,6 +139,10 @@ interface SettingsViewProps {
   onSelectCategory?: (category: SettingsCategoryId | null) => void;
   suspendEscape?: boolean;
   hasPendingAnchorScroll?: boolean;
+  authMode?: AuthMode;
+  googleProfile?: GoogleSessionProfile | null;
+  onSignOutGoogle?: () => void;
+  onSwitchToOffline?: () => void;
 }
 
 const PRESET_AUTO_LOCK_VALUES = [1, 5, 15, 30, 0] as const;
@@ -178,14 +192,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSelectCategory,
   suspendEscape = false,
   hasPendingAnchorScroll = false,
+  authMode = 'offline',
+  googleProfile = null,
+  onSignOutGoogle,
+  onSwitchToOffline,
 }) => {
   const { preferences } = metadata;
+  const authVisibility = getAuthFeatureVisibility(authMode);
 
   // Master-detail category state (controlled when App supplies activeCategory, uncontrolled otherwise)
   const [internalCategory, setInternalCategory] = useState<SettingsCategoryId | null>(
     initialCategory
   );
-  const currentCategory = activeCategory !== undefined ? activeCategory : internalCategory;
+  const rawCurrentCategory = activeCategory !== undefined ? activeCategory : internalCategory;
+  const currentCategory = canAccessSettingsCategoryInAuthMode(rawCurrentCategory, authMode)
+    ? rawCurrentCategory
+    : null;
 
   const listScrollYRef = useRef<number>(0);
   const prevCategoryRef = useRef<SettingsCategoryId | null>(currentCategory);
@@ -556,15 +578,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       ? `${toBanglaDigits(preferences.autoLockMinutes)} মিনিট`
       : `${preferences.autoLockMinutes} min`;
 
-  const securityStatusSummary = `${t.settingsChecklistProgressShort(
-    securityChecklist.completedCoreCount,
-    securityChecklist.totalCoreCount
-  )} · ${
-    healthSummary.totalFindingsCount > 0
-      ? t.settingsSecurityIssuesShort(healthSummary.totalFindingsCount)
-      : autoLockShortLabel
-  }`;
-
   const appearanceStatusSummary = `${
     preferences.language === 'bn' ? 'বাংলা' : 'English'
   } · ${theme === 'dark' ? t.themeDark : t.themeLight} · ${
@@ -596,7 +609,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     metadata.schemaVersion
   }${!isOnline ? ` · ${t.offlineShort}` : ''}`;
 
-  const categories: {
+  const isGoogleMode = authMode === 'google';
+  const visibleChecklistCore = securityChecklist.items.filter(
+    (item) => !item.optional && isChecklistItemVisibleInAuthMode(item.id, authMode)
+  );
+  const visibleCompletedCoreCount = visibleChecklistCore.filter((item) => item.done).length;
+  const visibleTotalCoreCount = visibleChecklistCore.length;
+
+  const effectiveSecurityStatusSummary = isGoogleMode
+    ? visibleTotalCoreCount > 0
+      ? `${t.settingsChecklistProgressShort(
+          visibleCompletedCoreCount,
+          visibleTotalCoreCount
+        )} · ${
+          healthSummary.totalFindingsCount > 0
+            ? t.settingsSecurityIssuesShort(healthSummary.totalFindingsCount)
+            : t.googleDeviceLocalBadge
+        }`
+      : healthSummary.totalFindingsCount > 0
+        ? t.settingsSecurityIssuesShort(healthSummary.totalFindingsCount)
+        : t.googleDeviceLocalBadge
+    : `${t.settingsChecklistProgressShort(
+        visibleCompletedCoreCount,
+        visibleTotalCoreCount
+      )} · ${
+        healthSummary.totalFindingsCount > 0
+          ? t.settingsSecurityIssuesShort(healthSummary.totalFindingsCount)
+          : autoLockShortLabel
+      }`;
+
+  const allCategories: {
     id: SettingsCategoryId;
     title: string;
     description: string;
@@ -608,8 +650,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     {
       id: 'security',
       title: t.settingsCatSecurityTitle,
-      description: t.settingsCatSecurityDesc,
-      summary: securityStatusSummary,
+      description: isGoogleMode ? t.settingsCatSecurityDescGoogle : t.settingsCatSecurityDesc,
+      summary: effectiveSecurityStatusSummary,
       summaryTone: healthSummary.totalFindingsCount > 0 ? 'warning' : 'default',
       icon: ShieldCheck,
       featured: true,
@@ -649,6 +691,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       icon: Info,
     },
   ];
+
+  const categories = allCategories.filter((cat) =>
+    canAccessSettingsCategoryInAuthMode(cat.id, authMode)
+  );
 
   const activeCategoryMeta = currentCategory
     ? categories.find((cat) => cat.id === currentCategory) ?? null
@@ -796,8 +842,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </h2>
                       <span className="font-mono text-[13.5px] sm:text-xs font-semibold text-teal-700 dark:text-teal-300 tabular-nums">
                         {t.checklistProgressLabel(
-                          securityChecklist.completedCoreCount,
-                          securityChecklist.totalCoreCount
+                          visibleCompletedCoreCount,
+                          visibleTotalCoreCount
                         )}
                       </span>
                       {quickStartStatusText && (
@@ -829,6 +875,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {isQuickStartOpen && (
                   <FirstRunOnboardingCard
                     t={t}
+                    authMode={authMode}
                     onComplete={handleCompleteQuickStart}
                     onDismiss={handleDismissQuickStart}
                     onGoToBackup={onOpenBackup}
@@ -838,6 +885,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <SecurityChecklistCard
                   variant="settings"
+                  authMode={authMode}
                   t={t}
                   language={language}
                   metadata={metadata}
@@ -985,7 +1033,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </h2>
                 </div>
 
-                {/* Inactivity Auto-Lock (presets + custom) */}
+                {/* Inactivity Auto-Lock (Offline mode only; hidden in Google mode) */}
+                {authVisibility.showMasterPassword && (
                 <div id="settings-autolock" className="space-y-2.5 sm:space-y-3 scroll-mt-6">
                   <div className="flex flex-col gap-2.5 sm:gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0">
@@ -1064,8 +1113,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </form>
                   )}
                 </div>
+                )}
 
-                {/* Lock on background / visibilitychange */}
+                {/* Lock on background / visibilitychange (Offline mode only; hidden in Google mode) */}
+                {authVisibility.showMasterPassword && (
                 <div
                   id="settings-lock-on-hide"
                   className="flex items-center justify-between gap-3.5 sm:gap-4 scroll-mt-6 border-t border-slate-200/75 dark:border-white/10 pt-4"
@@ -1114,9 +1165,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </span>
                   </button>
                 </div>
+                )}
 
                 {/* Auto-Clear Clipboard Timer */}
-                <div className="flex flex-col gap-2.5 sm:gap-3 border-t border-slate-200/75 dark:border-white/10 pt-4 sm:flex-row sm:items-center sm:justify-between">
+                <div
+                  className={`flex flex-col gap-2.5 sm:gap-3 sm:flex-row sm:items-center sm:justify-between ${
+                    authVisibility.showMasterPassword
+                      ? 'border-t border-slate-200/75 dark:border-white/10 pt-4'
+                      : ''
+                  }`}
+                >
                   <div className="min-w-0">
                     <label
                       htmlFor="settings-clipboard-clear"
@@ -1144,7 +1202,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </select>
                 </div>
 
-                {/* Biometric Lock (WebAuthn / Passkey) */}
+                {/* Biometric Lock (WebAuthn / Passkey — Offline Master Password mode only) */}
+                {authVisibility.showMasterPassword && (
                 <div
                   id="settings-biometric"
                   className="space-y-2.5 sm:space-y-3 border-t border-slate-200/75 dark:border-white/10 pt-4 scroll-mt-6"
@@ -1217,8 +1276,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   )}
                 </div>
+                )}
 
-                {/* Progressive Failed-Unlock Cooldown Status */}
+                {/* Progressive Failed-Unlock Cooldown Status (Offline Master Password mode only) */}
+                {authVisibility.showMasterPassword && (
                 <div className="border-t border-slate-200/75 dark:border-white/10 pt-4">
                   <div className="rounded-xl border border-slate-200/75 dark:border-white/10 bg-slate-50/75 dark:bg-white/[0.03] p-3.5 sm:p-4 space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1240,8 +1301,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </p>
                   </div>
                 </div>
+                )}
 
-                {/* Change Master Password */}
+                {/* Change Master Password (Offline mode only; completely hidden in Google mode) */}
+                {authVisibility.showMasterPassword && (
                 <div className="space-y-3 sm:space-y-4 border-t border-slate-200/75 dark:border-white/10 pt-4">
                   <div className="flex flex-col gap-2.5 sm:gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0">
@@ -1434,6 +1497,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </form>
                   )}
                 </div>
+                )}
               </section>
             </div>
           )}
@@ -1665,9 +1729,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <p className="text-[13.5px] sm:text-xs leading-relaxed text-slate-700 dark:text-slate-300">
                         {storageHealth.canRequestPersist
                           ? persistFeedback === 'denied'
-                            ? t.storagePersistDeniedNotice
+                            ? isGoogleMode
+                              ? t.storagePersistDeniedNoticeGoogle
+                              : t.storagePersistDeniedNotice
                             : t.storagePersistedNo
-                          : t.storagePersistUnsupportedNotice}
+                          : isGoogleMode
+                            ? t.storagePersistUnsupportedNoticeGoogle
+                            : t.storagePersistUnsupportedNotice}
                       </p>
                       {storageHealth.canRequestPersist && (
                         <button
@@ -1711,7 +1779,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {t.storageCaveatTitle}
                   </p>
                   <p className="text-[13.5px] sm:text-xs leading-relaxed text-slate-700 dark:text-slate-300">
-                    {t.storageCaveatBody}
+                    {isGoogleMode ? t.storageCaveatBodyGoogle : t.storageCaveatBody}
                   </p>
                   <div className="pt-1">
                     <PWAInstallButton t={t} />
@@ -1719,7 +1787,83 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </section>
 
-              {/* Danger Zone — Reset Local Vault */}
+              {/* Google Session Controls (Google mode only; strictly isolated from Offline vault) */}
+              {authVisibility.showGoogleAccountControls && (
+                <section
+                  data-settings-google-session="true"
+                  className="msi-card rounded-2xl p-4 sm:p-6 space-y-3.5"
+                >
+                  <div className="flex items-start gap-3">
+                    {googleProfile?.photoURL ? (
+                      <img
+                        src={googleProfile.photoURL}
+                        alt=""
+                        aria-hidden="true"
+                        referrerPolicy="no-referrer"
+                        className="h-11 w-11 shrink-0 rounded-full border border-slate-200/80 object-cover dark:border-white/15"
+                      />
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className="msi-icon-tile h-10 w-10 shrink-0 bg-teal-500/12 text-teal-700 dark:bg-teal-400/15 dark:text-teal-300"
+                      >
+                        <Globe className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                    )}
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-[17px] sm:text-base font-bold text-slate-900 dark:text-slate-50">
+                          {googleProfile?.displayName || t.googleAccountSectionTitle}
+                        </h2>
+                        <span
+                          data-status-pill="true"
+                          className="inline-flex items-center rounded-full border border-teal-500/25 bg-teal-500/10 px-2.5 py-0.5 text-[13px] sm:text-xs font-semibold text-teal-800 dark:border-teal-400/25 dark:bg-teal-400/12 dark:text-teal-200"
+                        >
+                          {t.googleDeviceLocalBadge}
+                        </span>
+                      </div>
+                      {googleProfile?.email && (
+                        <p className="truncate text-[14px] sm:text-xs font-medium text-slate-800 dark:text-slate-200">
+                          {googleProfile.email}
+                        </p>
+                      )}
+                      <p className="text-[14px] sm:text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                        {t.googleDeviceLocalStorageNote}
+                      </p>
+                      <p className="text-[13.5px] sm:text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                        {t.googleAccountIsolationNote}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {onSwitchToOffline && (
+                      <button
+                        type="button"
+                        data-settings-switch-offline="true"
+                        onClick={onSwitchToOffline}
+                        className="inline-flex min-h-[48px] sm:min-h-[44px] items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-2 text-[14.5px] sm:text-xs font-semibold text-white shadow-xs transition-colors hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950 dark:hover:bg-teal-400"
+                      >
+                        <HardDrive className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>{t.googleSwitchOfflineCta}</span>
+                      </button>
+                    )}
+                    {onSignOutGoogle && (
+                      <button
+                        type="button"
+                        data-settings-google-signout="true"
+                        onClick={onSignOutGoogle}
+                        className="inline-flex min-h-[48px] sm:min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-300/80 bg-white/90 px-4 py-2 text-[14.5px] sm:text-xs font-semibold text-slate-800 transition-colors hover:bg-white dark:border-white/15 dark:bg-slate-800/85 dark:text-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>{t.googleSignOutCta}</span>
+                      </button>
+                    )}
+                  </div>
+                </section>
+              )}
+
+              {/* Danger Zone — Reset Local Vault (Offline mode only; hidden in Google mode) */}
+              {authVisibility.showResetLocalVault && (
               <section className="msi-card rounded-2xl border-red-300/60 dark:border-red-400/25 p-4 sm:p-6 space-y-3">
                 <h2 className="text-[17px] sm:text-base font-bold text-red-700 dark:text-red-400">
                   {t.dangerZoneTitle}
@@ -1793,11 +1937,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 )}
               </section>
+              )}
             </div>
           )}
 
-          {/* CATEGORY 4: BACKUP & SYNC */}
-          {currentCategory === 'backup-sync' && (
+          {/* CATEGORY 4: BACKUP & SYNC (Offline mode only; completely hidden in Google mode) */}
+          {authVisibility.showBackupSyncSettings && currentCategory === 'backup-sync' && (
             <div className="space-y-4 sm:space-y-5">
               {/* Encrypted Backup & Recovery Status Card */}
               <section

@@ -16,12 +16,18 @@ import {
 } from '../data/appInfo';
 import type { AppTheme } from '../hooks/useTheme';
 import type { Translations } from '../i18n/translations';
+import {
+  getGoogleAuthStatus,
+  type AuthMode,
+  type GoogleAuthStatus,
+} from '../security/authMode';
 import { evaluatePasswordStrength } from '../security/crypto';
 import { isStorageQuotaError } from '../storage/vaultDb';
 import type { AppLanguage } from '../types/vault';
 import { AppInfoModal } from './AppInfoModal';
 import { BrandMark } from './BrandMark';
 import { LanguageMenu } from './LanguageMenu';
+import { LoginChoiceBar } from './LoginChoiceBar';
 
 interface SetupScreenProps {
   t: Translations;
@@ -33,6 +39,12 @@ interface SetupScreenProps {
   onCreateVault: (masterPassword: string) => Promise<void>;
   cryptoSupported: boolean;
   introEntering?: boolean;
+  onContinueWithGoogle?: () => Promise<void> | void;
+  googleAuthStatus?: GoogleAuthStatus;
+  googleBusy?: boolean;
+  googleError?: string | null;
+  onClearGoogleError?: () => void;
+  initialLoginChoice?: AuthMode;
 }
 
 export const SetupScreen: React.FC<SetupScreenProps> = ({
@@ -45,7 +57,18 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
   onCreateVault,
   cryptoSupported,
   introEntering = false,
+  onContinueWithGoogle,
+  googleAuthStatus,
+  googleBusy = false,
+  googleError = null,
+  onClearGoogleError,
+  initialLoginChoice = 'offline',
 }) => {
+  const [loginChoice, setLoginChoice] = useState<AuthMode>(initialLoginChoice);
+  const resolvedGoogleStatus = useMemo(
+    () => googleAuthStatus ?? getGoogleAuthStatus(),
+    [googleAuthStatus]
+  );
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -193,7 +216,32 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
               </p>
             </div>
 
-            <form onSubmit={handleSubmit} className="mt-5 space-y-4 sm:mt-7 sm:space-y-5" noValidate>
+            <div className="mt-4 sm:mt-5">
+              <LoginChoiceBar
+                t={t}
+                selectedChoice={loginChoice}
+                googleAuthStatus={resolvedGoogleStatus}
+                googleBusy={googleBusy}
+                googleError={googleError}
+                onSelectOffline={() => {
+                  setLoginChoice('offline');
+                  setError(null);
+                  onClearGoogleError?.();
+                }}
+                onSelectGoogle={() => {
+                  setError(null);
+                  onClearGoogleError?.();
+                  if (onContinueWithGoogle) {
+                    void onContinueWithGoogle();
+                  } else {
+                    setLoginChoice('google');
+                  }
+                }}
+              />
+            </div>
+
+            {loginChoice === 'offline' && (
+            <form onSubmit={handleSubmit} className="mt-5 space-y-4 sm:mt-6 sm:space-y-5" noValidate>
               {/* 6 & 7. Master Password field + compact strength bar + focus-only dynamic checklist */}
               <div
                 onFocus={() => setPasswordFocused(true)}
@@ -358,6 +406,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                 <span>{submitting ? t.creatingVault : t.createVaultCta}</span>
               </button>
             </form>
+            )}
 
             {/* 10. One short essential warning line under the button */}
             <p className="mt-3.5 text-center text-[13.5px] sm:text-xs font-medium leading-relaxed text-slate-600 dark:text-slate-300">
