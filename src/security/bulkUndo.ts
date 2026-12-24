@@ -12,7 +12,7 @@ import type {
  */
 export const BULK_UNDO_TTL_MS = 10 * 60 * 1000;
 
-export type BulkUndoOperationKind = 'csv_import' | 'backup_merge';
+export type BulkUndoOperationKind = 'csv_import' | 'ai_import' | 'backup_merge';
 
 export interface UpdatedItemSnapshot<T> {
   id: string;

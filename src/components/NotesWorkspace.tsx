@@ -834,7 +834,7 @@ export const NotesWorkspace: React.FC<NotesWorkspaceProps> = ({
           <button
             type="button"
             onClick={handleCreateForCurrentFilter}
-            className="mt-5 inline-flex min-h-[50px] sm:min-h-[46px] items-center justify-center gap-2 rounded-2xl bg-teal-700 px-5 py-2.5 text-[15px] sm:text-sm font-semibold text-white shadow-xs transition-all hover:bg-teal-800 active:scale-[0.98] dark:bg-teal-500 dark:text-slate-950 dark:hover:bg-teal-400 whitespace-nowrap"
+            className="mt-5 inline-flex min-h-[50px] sm:min-h-[46px] items-center justify-center gap-2 rounded-2xl bg-teal-700 px-5 py-2.5 text-[15px] sm:text-sm font-semibold text-white shadow-xs transition-all hover:bg-teal-800 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500 dark:bg-teal-500 dark:text-slate-950 dark:hover:bg-teal-400 whitespace-nowrap"
           >
             <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{t.emptyVaultCta}</span>

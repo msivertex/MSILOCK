@@ -1205,6 +1205,14 @@ export interface Translations {
   aiImportPhotoErrorRateLimited: string;
   aiImportPhotoErrorFailed: string;
   aiImportStartAnotherCta: string;
+  settingsCatAiImportTitle: string;
+  settingsCatAiImportDesc: string;
+  settingsCatAiImportSummary: string;
+  bulkUndoAiTitle: string;
+  bulkUndoModalTitleAi: string;
+  googleProfileMenuTriggerAria: (accountLabel: string) => string;
+  googleProfileMenuLabel: string;
+  googleLogOutCta: string;
 }
 
 const en: Translations = {
@@ -2628,17 +2636,17 @@ const en: Translations = {
     'Google mode stays isolated from your Offline local vault. Signing out or switching back never deletes or changes your offline vault.',
   googleSignOutToast: 'Signed out of Google mode. Your Offline vault is untouched.',
 
-  // Offline AI Import
-  aiImportSectionTitle: 'AI Import',
+  // Add Old Document (Offline & Google modes)
+  aiImportSectionTitle: 'Add Old Document',
   aiImportSectionSubtitle:
     'Extract candidate entries from pasted text, a text/CSV/JSON file, or a photo—review and edit every item before saving.',
   aiImportBadgeLocalFallback: 'Local Parser · Preview',
   aiImportPrivacyWarningTitle: 'Sensitive data notice',
   aiImportPrivacyWarningBody:
-    'Pasted text, uploaded files, or photos may contain passwords, PINs, or private account details. Review carefully before importing.',
+    'Pasted text, uploaded files, or photos may contain passwords, PINs, or private account details. Review carefully before saving.',
   aiImportPreviewEngineNotice:
     'Cloud Gemini AI is not configured in this Preview. Paste and text/CSV/JSON files are parsed locally on your device without sending data anywhere.',
-  aiImportTabListAria: 'AI Import input source',
+  aiImportTabListAria: 'Add Old Document input source',
   aiImportTabPaste: 'Paste Text',
   aiImportTabFile: 'Upload File',
   aiImportTabPhoto: 'Photo / Camera',
@@ -2687,12 +2695,12 @@ const en: Translations = {
   aiImportConfirmSaveCta: (count: number) =>
     `Confirm & Save (${count})`,
   aiImportSavingCta: 'Saving…',
-  aiImportSuccessTitle: 'AI Import Complete',
+  aiImportSuccessTitle: 'Old Document Added',
   aiImportSuccessSummary: (count: number) =>
     `Saved ${count} ${count === 1 ? 'entry' : 'entries'} to your encrypted local vault.`,
   aiImportImportedToast: (count: number) =>
-    `Imported ${count} ${count === 1 ? 'entry' : 'entries'} via AI Import`,
-  aiImportFailedError: 'Could not save imported entries. Your vault remains unchanged.',
+    `Added ${count} ${count === 1 ? 'entry' : 'entries'} from old document`,
+  aiImportFailedError: 'Could not save extracted entries. Your vault remains unchanged.',
   googleSigningInCta: 'Signing in with Google…',
   googleSignedInToast: (accountLabel: string) => `Signed in with Google (${accountLabel})`,
   googleErrorPopupClosed: 'Google sign-in popup was closed before completing. You can try again or continue offline.',
@@ -2754,7 +2762,15 @@ const en: Translations = {
     'Too many photo extraction requests in a short time. Please wait a minute and try again.',
   aiImportPhotoErrorFailed:
     'Could not analyze that photo right now. Try a clearer image or use Paste Text / Upload File.',
-  aiImportStartAnotherCta: 'Import More',
+  aiImportStartAnotherCta: 'Add Another Document',
+  settingsCatAiImportTitle: 'Add Old Document',
+  settingsCatAiImportDesc: 'Paste text, upload .txt/.csv/.json, or scan a photo with review before saving',
+  settingsCatAiImportSummary: 'Paste · File · Photo',
+  bulkUndoAiTitle: 'Old document added — Undo available',
+  bulkUndoModalTitleAi: 'Undo recently added old document?',
+  googleProfileMenuTriggerAria: (accountLabel: string) => `Google account menu (${accountLabel})`,
+  googleProfileMenuLabel: 'Google account',
+  googleLogOutCta: 'Log Out',
 };
 
 const bn: Translations = {
@@ -4176,17 +4192,17 @@ const bn: Translations = {
     'Google মোড আপনার অফলাইন লোকাল ভল্ট থেকে সম্পূর্ণ আলাদা। সাইন আউট বা মোড পরিবর্তন করলে অফলাইন ভল্ট কখনো মুছবে বা বদলাবে না।',
   googleSignOutToast: 'Google মোড থেকে সাইন আউট হয়েছে। আপনার অফলাইন ভল্ট অক্ষত আছে।',
 
-  // Offline AI Import
-  aiImportSectionTitle: 'AI ইমপোর্ট',
+  // Add Old Document (Offline & Google modes)
+  aiImportSectionTitle: 'পুরোনো ডকুমেন্ট যোগ করুন',
   aiImportSectionSubtitle:
     'পেস্ট করা টেক্সট, টেক্সট/CSV/JSON ফাইল বা ছবি থেকে এন্ট্রি তৈরি করুন—সংরক্ষণের আগে প্রতিটি তথ্য যাচাই ও সম্পাদনা করুন।',
   aiImportBadgeLocalFallback: 'লোকাল পার্সার · প্রিভিউ',
   aiImportPrivacyWarningTitle: 'সংবেদনশীল তথ্যের সতর্কতা',
   aiImportPrivacyWarningBody:
-    'পেস্ট করা টেক্সট, আপলোড করা ফাইল বা ছবিতে পাসওয়ার্ড, পিন বা ব্যক্তিগত তথ্য থাকতে পারে। ইমপোর্ট করার আগে সতর্কতার সাথে যাচাই করুন।',
+    'পেস্ট করা টেক্সট, আপলোড করা ফাইল বা ছবিতে পাসওয়ার্ড, পিন বা ব্যক্তিগত তথ্য থাকতে পারে। সংরক্ষণ করার আগে সতর্কতার সাথে যাচাই করুন।',
   aiImportPreviewEngineNotice:
     'এই প্রিভিউতে ক্লাউড Gemini AI কনফিগার করা নেই। পেস্ট ও টেক্সট/CSV/JSON ফাইল কোনো সার্ভারে না পাঠিয়ে সরাসরি আপনার ডিভাইসে পার্স করা হয়।',
-  aiImportTabListAria: 'AI ইমপোর্ট ইনপুট মাধ্যম',
+  aiImportTabListAria: 'পুরোনো ডকুমেন্ট যোগের ইনপুট মাধ্যম',
   aiImportTabPaste: 'টেক্সট পেস্ট',
   aiImportTabFile: 'ফাইল আপলোড',
   aiImportTabPhoto: 'ছবি / ক্যামেরা',
@@ -4235,12 +4251,12 @@ const bn: Translations = {
   aiImportConfirmSaveCta: (count: number) =>
     `নিশ্চিত ও সংরক্ষণ (${toBanglaDigits(count)})`,
   aiImportSavingCta: 'সংরক্ষণ হচ্ছে…',
-  aiImportSuccessTitle: 'AI ইমপোর্ট সম্পন্ন হয়েছে',
+  aiImportSuccessTitle: 'পুরোনো ডকুমেন্ট যোগ সম্পন্ন',
   aiImportSuccessSummary: (count: number) =>
     `${toBanglaDigits(count)}টি এন্ট্রি আপনার এনক্রিপ্টেড লোকাল ভল্টে সংরক্ষিত হয়েছে।`,
   aiImportImportedToast: (count: number) =>
-    `AI ইমপোর্টের মাধ্যমে ${toBanglaDigits(count)}টি এন্ট্রি যোগ হয়েছে`,
-  aiImportFailedError: 'ইমপোর্ট করা এন্ট্রি সংরক্ষণ করা যায়নি। আপনার ভল্ট অপরিবর্তিত আছে।',
+    `পুরোনো ডকুমেন্ট থেকে ${toBanglaDigits(count)}টি এন্ট্রি যোগ হয়েছে`,
+  aiImportFailedError: 'সংগৃহীত এন্ট্রি সংরক্ষণ করা যায়নি। আপনার ভল্ট অপরিবর্তিত আছে।',
   googleSigningInCta: 'Google দিয়ে সাইন ইন হচ্ছে…',
   googleSignedInToast: (accountLabel: string) => `Google দিয়ে সাইন ইন সম্পন্ন (${toBanglaDigits(accountLabel)})`,
   googleErrorPopupClosed: 'Google সাইন ইন পপআপ সম্পন্ন হওয়ার আগেই বন্ধ হয়ে গেছে। আবার চেষ্টা করুন অথবা অফলাইনে চালিয়ে যান।',
@@ -4302,7 +4318,16 @@ const bn: Translations = {
     'অল্প সময়ে অনেকবার ছবি বিশ্লেষণের অনুরোধ পাঠানো হয়েছে। অনুগ্রহ করে এক মিনিট অপেক্ষা করে আবার চেষ্টা করুন।',
   aiImportPhotoErrorFailed:
     'এই মুহূর্তে ছবিটি বিশ্লেষণ করা যায়নি। আরও স্পষ্ট ছবি দিন অথবা টেক্সট পেস্ট / ফাইল আপলোড ব্যবহার করুন।',
-  aiImportStartAnotherCta: 'আরও ইমপোর্ট করুন',
+  aiImportStartAnotherCta: 'আরও ডকুমেন্ট যোগ করুন',
+  settingsCatAiImportTitle: 'পুরোনো ডকুমেন্ট যোগ করুন',
+  settingsCatAiImportDesc: 'টেক্সট পেস্ট, .txt/.csv/.json ফাইল বা ছবি থেকে এন্ট্রি যাচাই করে সংরক্ষণ করুন',
+  settingsCatAiImportSummary: 'পেস্ট · ফাইল · ছবি',
+  bulkUndoAiTitle: 'পুরোনো ডকুমেন্ট যোগ সম্পন্ন — আনডু উপলব্ধ',
+  bulkUndoModalTitleAi: 'সাম্প্রতিক যোগ করা পুরোনো ডকুমেন্ট আনডু করবেন?',
+  googleProfileMenuTriggerAria: (accountLabel: string) =>
+    `Google অ্যাকাউন্ট মেনু (${toBanglaDigits(accountLabel)})`,
+  googleProfileMenuLabel: 'Google অ্যাকাউন্ট',
+  googleLogOutCta: 'লগ আউট',
 };
 
 export function getTranslations(lang: AppLanguage): Translations {

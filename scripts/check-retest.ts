@@ -96,7 +96,7 @@ import {
   planBackupMerge,
   type DecryptedBackupPreview,
 } from '../src/security/backup';
-import { captureBulkUndoRecord, inspectBulkUndo } from '../src/security/bulkUndo';
+import { applyBulkUndo, captureBulkUndoRecord, inspectBulkUndo } from '../src/security/bulkUndo';
 import { getCooldownMsForAttempts } from '../src/security/cooldown';
 import {
   DEFAULT_PBKDF2_ITERATIONS,
@@ -2324,10 +2324,10 @@ async function run() {
     record('Mobile Readability Batch 2: Popups, Modals, Menus, Forms & Views', false, String(err));
   }
 
-  // Part B18: Settings Category-Card Redesign — 5 Categories, 0 Lost/Duplicated, Deep Links, Focus/Scroll/Escape
+  // Part B18: Settings Category-Card Redesign — 6 Categories (incl. Add Old Document), 0 Lost/Duplicated, Deep Links, Focus/Scroll/Escape
   try {
-    if (SETTINGS_CATEGORY_IDS.length !== 5) {
-      throw new Error(`Expected 5 Settings categories, got ${SETTINGS_CATEGORY_IDS.length}`);
+    if (SETTINGS_CATEGORY_IDS.length !== 6) {
+      throw new Error(`Expected 6 Settings categories, got ${SETTINGS_CATEGORY_IDS.length}`);
     }
 
     const settingsSrc = readFileSync(
@@ -2505,6 +2505,7 @@ async function run() {
           { label: 'Local Storage & Persistence', marker: 'id="settings-storage-health"', owner: 'vault-data' },
           { label: 'Storage Caveat & PWA Install', marker: t.storageCaveatTitle, owner: 'vault-data' },
           { label: 'Danger Zone / Reset Vault', marker: t.dangerZoneTitle, owner: 'vault-data' },
+          { label: 'Add Old Document', marker: 'data-ai-import-panel="true"', owner: 'ai-import' },
           { label: 'Encrypted Backup Status', marker: 'id="settings-backup-summary"', owner: 'backup-sync' },
           { label: 'Local Device Sync Status', marker: 'id="settings-sync-summary"', owner: 'backup-sync' },
           { label: 'About MSI LOCK', marker: 'id="settings-about-heading"', owner: 'support-about' },
@@ -2526,13 +2527,13 @@ async function run() {
     }
 
     record(
-      'Settings Category-Card Redesign: 5 Categories, 0 Lost/Duplicated, Deep Links & A11y',
+      'Settings Category-Card Redesign: 6 Categories, 0 Lost/Duplicated, Deep Links & A11y',
       true,
-      '5 clean category cards on main Settings page (no detail dump/secrets), 22/22 legacy items uniquely mapped across 5 detail views, localized Back, scroll/focus/Escape, and App deep links verified EN/BN Light/Dark'
+      '6 clean category cards on main Settings page (no detail dump/secrets), 23/23 items (incl. Add Old Document) uniquely mapped across 6 detail views, localized Back, scroll/focus/Escape, and App deep links verified EN/BN Light/Dark'
     );
   } catch (err) {
     record(
-      'Settings Category-Card Redesign: 5 Categories, 0 Lost/Duplicated, Deep Links & A11y',
+      'Settings Category-Card Redesign: 6 Categories, 0 Lost/Duplicated, Deep Links & A11y',
       false,
       String(err)
     );
@@ -5457,8 +5458,8 @@ async function run() {
     if (!vaultDbSrc.includes('lockOnHide: false')) {
       throw new Error('Default lockOnHide must remain false (deferred security decision)');
     }
-    if (SETTINGS_CATEGORY_IDS.length !== 5) {
-      throw new Error(`Expected 5 Settings categories, got ${SETTINGS_CATEGORY_IDS.length}`);
+    if (SETTINGS_CATEGORY_IDS.length !== 6) {
+      throw new Error(`Expected 6 Settings categories, got ${SETTINGS_CATEGORY_IDS.length}`);
     }
 
     const logoBytes = readFileSync(resolve(process.cwd(), 'public/msi-lock-logo.jpg'));
@@ -5492,13 +5493,13 @@ async function run() {
       throw new Error(`Expected ready Firebase Google auth status, got ${JSON.stringify(googleStatus)}`);
     }
 
-    // 1) Exact Google-vs-Offline visibility matrix
+    // 1) Exact Google-vs-Offline visibility matrix (AI Import enabled in BOTH modes; Export/CSV/Backup/Sync/Master/Recovery stay hidden in Google mode)
     const googleVis = getAuthFeatureVisibility('google');
     const offlineVis = getAuthFeatureVisibility('offline');
     if (
       googleVis.showExport !== false ||
       googleVis.showImport !== false ||
-      googleVis.showAiImport !== false ||
+      googleVis.showAiImport !== true ||
       googleVis.showSharing !== false ||
       googleVis.showMasterPassword !== false ||
       googleVis.showRecovery !== false ||
@@ -5544,6 +5545,8 @@ async function run() {
     }
     if (
       canAccessSettingsCategoryInAuthMode('backup-sync', 'google') ||
+      !canAccessSettingsCategoryInAuthMode('ai-import', 'google') ||
+      !canAccessSettingsCategoryInAuthMode('ai-import', 'offline') ||
       !canAccessSettingsCategoryInAuthMode('security', 'google') ||
       !canAccessSettingsCategoryInAuthMode('appearance', 'google') ||
       !canAccessSettingsCategoryInAuthMode('vault-data', 'google') ||
@@ -5687,7 +5690,42 @@ async function run() {
         throw new Error(`[${lang}] LockScreen missing full non-truncated Firebase Google buttons or error alert`);
       }
 
-      // Google-mode surfaces MUST completely hide Export, Import, AI Import, Sharing, Master Password, Recovery
+      // Zero visible "AI Import" / "AI ইমপোর্ট" scan across ALL EN & BN translation entries
+      const scanForOldAiImportLabel = (val: unknown, path: string): void => {
+        if (typeof val === 'string') {
+          if (/ai\s*import/i.test(val) || val.includes('AI ইমপোর্ট')) {
+            throw new Error(`[${lang}] Found banned visible "AI Import" text at ${path}: ${val}`);
+          }
+          return;
+        }
+        if (typeof val === 'function') {
+          try {
+            const sample = (val as (...a: unknown[]) => unknown)(2, 1, 1);
+            if (typeof sample === 'string' && (/ai\s*import/i.test(sample) || sample.includes('AI ইমপোর্ট'))) {
+              throw new Error(`[${lang}] Found banned visible "AI Import" text from fn ${path}: ${sample}`);
+            }
+          } catch {
+            // Skip functions that require object arguments
+          }
+          return;
+        }
+        if (val && typeof val === 'object') {
+          for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+            scanForOldAiImportLabel(v, `${path}.${k}`);
+          }
+        }
+      };
+      scanForOldAiImportLabel(t, `translations.${lang}`);
+      if (
+        (lang === 'en' && t.aiImportSectionTitle !== 'Add Old Document') ||
+        (lang === 'en' && t.settingsCatAiImportTitle !== 'Add Old Document') ||
+        (lang === 'bn' && !t.aiImportSectionTitle.includes('পুরোনো ডকুমেন্ট')) ||
+        (lang === 'bn' && !t.settingsCatAiImportTitle.includes('পুরোনো ডকুমেন্ট'))
+      ) {
+        throw new Error(`[${lang}] Add Old Document rename mismatch: ${t.aiImportSectionTitle}`);
+      }
+
+      // Google-mode header shows profile photo (or initials fallback) + accessible account menu popover (name, email, Switch to Offline, Log Out)
       const dummyGoogleProfile = {
         uid: 'dummy-preview-uid',
         displayName: 'Dummy Preview User',
@@ -5696,7 +5734,7 @@ async function run() {
         provider: 'google' as const,
         signedInAt: NOW,
       };
-      const googleHeaderHtml = unescapeHtml(
+      const googleHeaderClosedHtml = unescapeHtml(
         renderToStaticMarkup(
           React.createElement(AppHeader, {
             t,
@@ -5711,46 +5749,128 @@ async function run() {
             authMode: 'google',
             googleProfile: dummyGoogleProfile,
             onSignOutGoogle: noop,
+            onSwitchToOffline: noop,
           })
         )
       );
       if (
-        !googleHeaderHtml.includes('data-header-google-signout="true"') ||
-        !googleHeaderHtml.includes(t.googleSignOutCta) ||
-        !googleHeaderHtml.includes('Dummy Preview User') ||
-        googleHeaderHtml.includes('data-header-lock-now="true"')
+        !googleHeaderClosedHtml.includes('data-google-account-menu-trigger="true"') ||
+        !googleHeaderClosedHtml.includes('data-google-avatar-img="true"') ||
+        !googleHeaderClosedHtml.includes('https://lh3.googleusercontent.com/dummy-avatar') ||
+        !googleHeaderClosedHtml.includes('aria-haspopup="menu"') ||
+        !googleHeaderClosedHtml.includes('aria-expanded="false"') ||
+        googleHeaderClosedHtml.includes('data-google-account-menu="true"') ||
+        googleHeaderClosedHtml.includes('data-header-lock-now="true"')
       ) {
-        throw new Error(`[${lang}] AppHeader in Google mode missing Sign Out / profile name or leaked Lock Now`);
+        throw new Error(`[${lang}] AppHeader in Google mode missing profile photo button or leaked Lock Now/open menu`);
       }
 
-      const googleHomeHtml = unescapeHtml(
+      const googleHeaderFallbackHtml = unescapeHtml(
         renderToStaticMarkup(
-          React.createElement(NotesWorkspace, {
+          React.createElement(AppHeader, {
             t,
             language: lang,
-            metadata,
-            entries: vault.notes,
-            totpAccounts: vault.totpAccounts,
-            customCategories: vault.customCategories ?? [],
-            selectedCategory: 'all',
-            onSelectCategory: noop,
-            activeFilter: 'all',
-            onSelectFilter: noop,
-            selectedTag: null,
-            onSelectTag: noop,
-            healthSummary: b27Health,
-            reminderState: overdueReminder,
-            onGoToBackup: noop,
-            onSnoozeReminder: noopAsync,
-            onCreateEntry: noop,
-            onOpenEntry: noop,
-            onToggleFavorite: noopAsync,
+            onSelectLanguage: noop,
+            theme: 'dark',
+            onToggleTheme: noop,
+            isSettingsActive: false,
+            onNavigateHome: noop,
+            onOpenSettings: noop,
+            onLockNow: noop,
             authMode: 'google',
+            googleProfile: { ...dummyGoogleProfile, photoURL: null },
+            onSignOutGoogle: noop,
+            onSwitchToOffline: noop,
+            accountMenuDefaultOpen: true,
           })
         )
       );
-      if (googleHomeHtml.includes(t.reminderExportNow) || googleHomeHtml.includes(t.reminderBannerNeverTitle)) {
-        throw new Error(`[${lang}] NotesWorkspace leaked backup/export banner in Google mode`);
+      if (
+        !googleHeaderFallbackHtml.includes('data-google-avatar-fallback="true"') ||
+        !googleHeaderFallbackHtml.includes('>DP<') ||
+        !googleHeaderFallbackHtml.includes('data-google-account-menu="true"') ||
+        !googleHeaderFallbackHtml.includes('role="menu"') ||
+        !googleHeaderFallbackHtml.includes('Dummy Preview User') ||
+        !googleHeaderFallbackHtml.includes('dummy@example.invalid') ||
+        !googleHeaderFallbackHtml.includes('data-google-menu-switch-offline="true"') ||
+        !googleHeaderFallbackHtml.includes('data-google-menu-logout="true"') ||
+        !googleHeaderFallbackHtml.includes(t.googleLogOutCta) ||
+        !googleHeaderFallbackHtml.includes(t.googleSwitchOfflineCta)
+      ) {
+        throw new Error(`[${lang}] AppHeader Google account popover missing initials fallback, name/email, Switch to Offline, or Log Out`);
+      }
+
+      const offlineHeaderCheckHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(AppHeader, {
+            t,
+            language: lang,
+            onSelectLanguage: noop,
+            theme: 'light',
+            onToggleTheme: noop,
+            isSettingsActive: false,
+            onNavigateHome: noop,
+            onOpenSettings: noop,
+            onLockNow: noop,
+            authMode: 'offline',
+          })
+        )
+      );
+      if (
+        !offlineHeaderCheckHtml.includes('data-header-lock-now="true"') ||
+        offlineHeaderCheckHtml.includes('data-google-account-menu-trigger="true"')
+      ) {
+        throw new Error(`[${lang}] Offline AppHeader must stay unchanged without Google profile photo menu`);
+      }
+
+      // Add Old Document MUST NOT appear on Vault Home (populated or empty) in EITHER Google or Offline mode
+      for (const homeMode of ['google', 'offline'] as const) {
+        for (const homeEntries of [vault.notes, []]) {
+          const homeHtml = unescapeHtml(
+            renderToStaticMarkup(
+              React.createElement(NotesWorkspace, {
+                t,
+                language: lang,
+                metadata: homeMode === 'google' ? isolatedGoogle.metadata : metadata,
+                entries: homeEntries,
+                totpAccounts: homeEntries.length > 0 ? vault.totpAccounts : [],
+                customCategories: homeEntries.length > 0 ? vault.customCategories ?? [] : [],
+                selectedCategory: 'all',
+                onSelectCategory: noop,
+                activeFilter: 'all',
+                onSelectFilter: noop,
+                selectedTag: null,
+                onSelectTag: noop,
+                healthSummary:
+                  homeEntries.length > 0 ? b27Health : analyzeVaultPasswordHealth([], [], NOW),
+                reminderState: overdueReminder,
+                onGoToBackup: noop,
+                onSnoozeReminder: noopAsync,
+                onCreateEntry: noop,
+                onOpenEntry: noop,
+                onToggleFavorite: noopAsync,
+                authMode: homeMode,
+              })
+            )
+          );
+          if (
+            homeHtml.includes('data-home-ai-import=') ||
+            homeHtml.includes('data-home-empty-ai-import=') ||
+            homeHtml.includes(t.aiImportSectionTitle) ||
+            /ai\s*import/i.test(homeHtml) ||
+            homeHtml.includes('AI ইমপোর্ট')
+          ) {
+            throw new Error(
+              `[${lang}/${homeMode}] Vault Home must NOT render Add Old Document / AI Import button`
+            );
+          }
+          if (
+            homeMode === 'google' &&
+            (homeHtml.includes(t.reminderExportNow) || homeHtml.includes(t.reminderBannerNeverTitle))
+          ) {
+            throw new Error(`[${lang}] NotesWorkspace leaked backup/export banner in Google mode`);
+          }
+        }
       }
 
       const googleBackupHtml = renderToStaticMarkup(
@@ -5869,12 +5989,91 @@ async function run() {
       if (
         googleSettingsListHtml.includes('data-settings-category-card="backup-sync"') ||
         googleSettingsListHtml.includes(t.settingsCatBackupSyncTitle) ||
+        !googleSettingsListHtml.includes('data-settings-category-card="ai-import"') ||
+        !googleSettingsListHtml.includes(t.settingsCatAiImportTitle) ||
         !googleSettingsListHtml.includes(t.settingsCatSecurityDescGoogle) ||
         googleSettingsListHtml.includes(t.settingsCatSecurityDesc) ||
         googleSettingsListHtml.includes('Master Password') ||
         googleSettingsListHtml.includes('মাস্টার পাসওয়ার্ড')
       ) {
-        throw new Error(`[${lang}] SettingsView list leaked Backup & Sync or Master Password wording in Google mode`);
+        throw new Error(`[${lang}] SettingsView list leaked Backup & Sync/Master Password or missed dedicated AI Import card in Google mode`);
+      }
+
+      const googleSettingsAiImportHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            ...settingsBaseProps,
+            metadata: isolatedGoogle.metadata,
+            vault: isolatedGoogle.payload,
+            securityChecklist: checklistGoogleFresh,
+            authMode: 'google',
+            activeCategory: 'ai-import',
+            onImportAiEntries: async () => ({ ok: true, added: 0 }),
+          })
+        )
+      );
+      if (
+        !googleSettingsAiImportHtml.includes('data-settings-ai-import-view="true"') ||
+        !googleSettingsAiImportHtml.includes('data-ai-import-panel="true"') ||
+        !googleSettingsAiImportHtml.includes('data-ai-import-warning="true"') ||
+        !googleSettingsAiImportHtml.includes('data-ai-import-tab="paste"') ||
+        !googleSettingsAiImportHtml.includes('data-ai-import-tab="file"') ||
+        !googleSettingsAiImportHtml.includes('data-ai-import-tab="photo"') ||
+        googleSettingsAiImportHtml.includes('id="settings-backup-summary"') ||
+        googleSettingsAiImportHtml.includes('id="settings-sync-summary"') ||
+        googleSettingsAiImportHtml.includes(t.settingsCatBackupSyncTitle) ||
+        googleSettingsAiImportHtml.includes('Master Password') ||
+        googleSettingsAiImportHtml.includes('Recovery Key')
+      ) {
+        throw new Error(`[${lang}] SettingsView Google AI Import detail failed rendering or leaked Backup/Sync/Master/Recovery`);
+      }
+
+      // Bulk undo UI for AI Import shows AI Import title (never CSV Import wording in Google mode)
+      const dummyAiUndoRec = captureBulkUndoRecord(
+        'ai_import',
+        isolatedGoogle.payload,
+        {
+          ...isolatedGoogle.payload,
+          notes: [vault.notes[0]],
+        },
+        NOW
+      );
+      if (!dummyAiUndoRec) {
+        throw new Error(`[${lang}] Expected non-null AI Import bulk undo record`);
+      }
+      const aiUndoBannerHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(BulkUndoBanner, {
+            t,
+            record: dummyAiUndoRec,
+            remainingMs: 300_000,
+            onRequestUndo: noop,
+            onDismiss: noop,
+          })
+        )
+      );
+      const aiUndoModalHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(BulkUndoModal, {
+            t,
+            record: dummyAiUndoRec,
+            inspection: inspectBulkUndo(
+              dummyAiUndoRec,
+              { ...isolatedGoogle.payload, notes: [vault.notes[0]] },
+              NOW + 1000
+            ),
+            onCancel: noop,
+            onConfirmUndo: async () => ({ ok: true }),
+          })
+        )
+      );
+      if (
+        !aiUndoBannerHtml.includes(t.bulkUndoAiTitle) ||
+        aiUndoBannerHtml.includes(t.bulkUndoCsvTitle) ||
+        !aiUndoModalHtml.includes(t.bulkUndoModalTitleAi) ||
+        aiUndoModalHtml.includes(t.bulkUndoModalTitleCsv)
+      ) {
+        throw new Error(`[${lang}] AI Import bulk undo UI must use AI Import copy instead of CSV copy`);
       }
 
       const googleSettingsDeepLinkBackupHtml = unescapeHtml(
@@ -6015,7 +6214,7 @@ async function run() {
         throw new Error(`[${lang}] LockScreen failed to render Google sign-in timeout recovery error`);
       }
 
-      // Offline mode MUST preserve Backup, Sync, Master Password, Recovery AND expose AI Import
+      // Offline mode MUST preserve Backup, Sync, Master Password, Recovery, expose Add Old Document ONLY in Settings (NOT duplicated in BackupRecoveryView)
       const offlineBackupHtml = unescapeHtml(
         renderToStaticMarkup(
           React.createElement(BackupRecoveryView, {
@@ -6031,20 +6230,41 @@ async function run() {
             onSnoozeReminder: noopAsync,
             onApplyRestore: async () => ({ ok: true, added: 0, updated: 0, skipped: 0, addedTotp: 0 }),
             onImportCsvEntries: async () => ({ ok: true, added: 0 }),
-            onImportAiEntries: async () => ({ ok: true, added: 0 }),
             authMode: 'offline',
           })
         )
       );
       if (
-        !offlineBackupHtml.includes('data-ai-import-panel="true"') ||
-        !offlineBackupHtml.includes(t.aiImportSectionTitle) ||
-        !offlineBackupHtml.includes('data-ai-import-warning="true"') ||
-        !offlineBackupHtml.includes('data-ai-import-tab="paste"') ||
-        !offlineBackupHtml.includes('data-ai-import-tab="file"') ||
-        !offlineBackupHtml.includes('data-ai-import-tab="photo"')
+        offlineBackupHtml.includes('data-ai-import-panel="true"') ||
+        offlineBackupHtml.includes(t.aiImportSectionTitle) ||
+        /ai\s*import/i.test(offlineBackupHtml) ||
+        offlineBackupHtml.includes('AI ইমপোর্ট')
       ) {
-        throw new Error(`[${lang}] Offline BackupRecoveryView missing AI Import panel or input tabs`);
+        throw new Error(`[${lang}] Offline BackupRecoveryView must NOT duplicate Add Old Document panel`);
+      }
+
+      const offlineSettingsAddDocHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            ...settingsBaseProps,
+            authMode: 'offline',
+            activeCategory: 'ai-import',
+            onImportAiEntries: async () => ({ ok: true, added: 0 }),
+          })
+        )
+      );
+      if (
+        !offlineSettingsAddDocHtml.includes('data-settings-ai-import-view="true"') ||
+        !offlineSettingsAddDocHtml.includes('data-ai-import-panel="true"') ||
+        !offlineSettingsAddDocHtml.includes(t.aiImportSectionTitle) ||
+        !offlineSettingsAddDocHtml.includes('data-ai-import-warning="true"') ||
+        !offlineSettingsAddDocHtml.includes('data-ai-import-tab="paste"') ||
+        !offlineSettingsAddDocHtml.includes('data-ai-import-tab="file"') ||
+        !offlineSettingsAddDocHtml.includes('data-ai-import-tab="photo"') ||
+        /ai\s*import/i.test(offlineSettingsAddDocHtml) ||
+        offlineSettingsAddDocHtml.includes('AI ইমপোর্ট')
+      ) {
+        throw new Error(`[${lang}] Offline Settings Add Old Document view missing panel/tabs or leaked old "AI Import" text`);
       }
     }
 
@@ -6176,6 +6396,89 @@ async function run() {
     }
     if (!wrongUidRejected) {
       throw new Error('Google-mode AES-GCM AAD failed to reject cross-UID decryption');
+    }
+
+    // 5b) Google-mode AI Import dummy end-to-end flow: paste parse -> categorize -> cancel saves 0 -> confirm saves to isolated encrypted Google vault + bulk undo rollback
+    const googleAiUid = 'dummy-google-ai-import-uid';
+    const freshGoogleAiVault = await loadOrCreateEncryptedGoogleVault(googleAiUid);
+    const offlineBeforeGoogleAi = JSON.stringify(vault);
+    const dummyGooglePasteText = [
+      'Platform: GitHub',
+      'Username: dummy-google-dev',
+      'Password: DummyGooglePass!99',
+      'URL: https://github.com/dummy-google-dev',
+      '',
+      'Bank: City Demo Bank',
+      'Account: 4411002299',
+      'PIN: 4829',
+      '',
+      'Email: dummy.google@example.invalid',
+      'Password: MailDummyPass#77',
+    ].join('\n');
+    const googleAiExtract = extractAiImportCandidates(
+      { kind: 'paste', text: dummyGooglePasteText },
+      freshGoogleAiVault.vault.notes,
+      freshGoogleAiVault.vault.customCategories ?? []
+    );
+    if (
+      !googleAiExtract.ok ||
+      googleAiExtract.candidates.length !== 3 ||
+      googleAiExtract.candidates[0].categoryId !== 'social' ||
+      googleAiExtract.candidates[1].categoryId !== 'bank' ||
+      googleAiExtract.candidates[2].categoryId !== 'email'
+    ) {
+      throw new Error(`Google-mode AI Import paste categorization failed: ${JSON.stringify(googleAiExtract)}`);
+    }
+    // Cancel saves nothing
+    const cancelledGoogleEntries = buildVaultEntriesFromAiCandidates([], NOW);
+    if (cancelledGoogleEntries.length !== 0) {
+      throw new Error('Google-mode AI Import Cancel must produce 0 entries');
+    }
+    const afterCancelReload = await loadOrCreateEncryptedGoogleVault(googleAiUid);
+    if (afterCancelReload.vault.notes.length !== 0) {
+      throw new Error('Google-mode AI Import Cancel must leave isolated Google vault empty');
+    }
+    // Confirm & Save writes into isolated encrypted Google vault with bulk undo support
+    const confirmedGoogleEntries = buildVaultEntriesFromAiCandidates(googleAiExtract.candidates, NOW);
+    const googlePayloadAfterAi = {
+      ...freshGoogleAiVault.vault,
+      notes: [...confirmedGoogleEntries, ...freshGoogleAiVault.vault.notes],
+    };
+    const googleAiUndoRecord = captureBulkUndoRecord(
+      'ai_import',
+      freshGoogleAiVault.vault,
+      googlePayloadAfterAi,
+      NOW
+    );
+    if (!googleAiUndoRecord) {
+      throw new Error('Google-mode AI Import failed to capture bulk undo record');
+    }
+    await saveEncryptedGoogleVault(googleAiUid, googlePayloadAfterAi, freshGoogleAiVault.createdAt);
+    const reloadedAfterAi = await loadOrCreateEncryptedGoogleVault(googleAiUid);
+    if (
+      reloadedAfterAi.vault.notes.length !== 3 ||
+      reloadedAfterAi.vault.notes[0].categoryId !== 'social' ||
+      reloadedAfterAi.vault.notes[1].categoryId !== 'bank' ||
+      reloadedAfterAi.vault.notes[2].categoryId !== 'email' ||
+      JSON.stringify(vault) !== offlineBeforeGoogleAi
+    ) {
+      throw new Error('Google-mode AI Import confirm failed isolated encrypted save or affected offline vault');
+    }
+    // Bulk undo cleanly restores the Google vault back to 0 entries
+    const undoGoogleResult = applyBulkUndo(googleAiUndoRecord, reloadedAfterAi.vault, {
+      now: NOW + 1000,
+    });
+    if (!undoGoogleResult.ok || undoGoogleResult.nextPayload.notes.length !== 0) {
+      throw new Error('Google-mode AI Import bulk undo failed to restore empty Google vault');
+    }
+    // Verify App.tsx wires Add Old Document commit to SettingsView (both modes) and NOT Home or BackupRecoveryView
+    if (
+      !appSourceForModeLabel.includes('if (!authVisibility.showAiImport || !vault || entries.length === 0)') ||
+      !appSourceForModeLabel.includes('onImportAiEntries={handleImportAiEntries}') ||
+      appSourceForModeLabel.includes('onOpenAiImport=') ||
+      !appSourceForModeLabel.includes('onSwitchToOffline={() => void handleSignOutGoogleToOffline()}')
+    ) {
+      throw new Error('App.tsx Add Old Document Settings-only wiring or AppHeader Google Switch-to-Offline wiring mismatch');
     }
     clearGoogleVaultMemoryFallbackForTests();
 

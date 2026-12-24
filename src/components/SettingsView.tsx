@@ -11,6 +11,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  FileUp,
   Fingerprint,
   Globe,
   HardDrive,
@@ -75,10 +76,12 @@ import {
 } from '../storage/vaultDb';
 import type {
   AppLanguage,
+  VaultEntry,
   VaultMetadata,
   VaultPayload,
   VaultPreferences,
 } from '../types/vault';
+import { AiImportPanel } from './AiImportPanel';
 import { AppInfoModal } from './AppInfoModal';
 import { BrandMark } from './BrandMark';
 import { FirstRunOnboardingCard } from './FirstRunOnboardingCard';
@@ -90,12 +93,14 @@ export type SettingsCategoryId =
   | 'appearance'
   | 'vault-data'
   | 'backup-sync'
+  | 'ai-import'
   | 'support-about';
 
 export const SETTINGS_CATEGORY_IDS: readonly SettingsCategoryId[] = [
   'security',
   'appearance',
   'vault-data',
+  'ai-import',
   'backup-sync',
   'support-about',
 ] as const;
@@ -133,6 +138,9 @@ interface SettingsViewProps {
   onOpenTrash: () => void;
   onOpenBackup: () => void;
   onOpenSync?: () => void;
+  onImportAiEntries?: (
+    entries: VaultEntry[]
+  ) => Promise<{ ok: boolean; added: number; error?: string }>;
   onResetVault: () => Promise<void>;
   activeCategory?: SettingsCategoryId | null;
   initialCategory?: SettingsCategoryId | null;
@@ -186,6 +194,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenTrash,
   onOpenBackup,
   onOpenSync,
+  onImportAiEntries,
   onResetVault,
   activeCategory,
   initialCategory = null,
@@ -669,6 +678,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       description: t.settingsCatVaultDataDesc,
       summary: vaultDataStatusSummary,
       icon: Database,
+    },
+    {
+      id: 'ai-import',
+      title: t.settingsCatAiImportTitle,
+      description: t.settingsCatAiImportDesc,
+      summary: t.settingsCatAiImportSummary,
+      icon: FileUp,
     },
     {
       id: 'backup-sync',
@@ -2089,6 +2105,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </dl>
               </section>
+            </div>
+          )}
+
+          {/* CATEGORY 4B: ADD OLD DOCUMENT (Dedicated Settings view in BOTH Google and Offline modes; Backup/Export/CSV/Sync remain hidden in Google mode) */}
+          {authVisibility.showAiImport && currentCategory === 'ai-import' && (
+            <div className="space-y-4 sm:space-y-5" data-settings-ai-import-view="true">
+              <AiImportPanel
+                t={t}
+                language={language}
+                existingEntries={vault.notes}
+                customCategories={vault.customCategories ?? []}
+                onImportEntries={
+                  onImportAiEntries ??
+                  (async () => ({ ok: false, added: 0, error: t.aiImportFailedError }))
+                }
+              />
             </div>
           )}
 

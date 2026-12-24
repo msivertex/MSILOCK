@@ -54,7 +54,6 @@ import type {
   VaultMetadata,
   VaultPayload,
 } from '../types/vault';
-import { AiImportPanel } from './AiImportPanel';
 import { CsvImportWizard, type CsvImportCommitResult } from './CsvImportWizard';
 
 export interface RestoreApplyResult {
@@ -103,7 +102,6 @@ interface BackupRecoveryViewProps {
     mergePolicy: BackupMergePolicy
   ) => Promise<RestoreApplyResult>;
   onImportCsvEntries: (entries: VaultEntry[]) => Promise<CsvImportCommitResult>;
-  onImportAiEntries?: (entries: VaultEntry[]) => Promise<CsvImportCommitResult>;
   customCategories?: CustomCategory[];
   authMode?: AuthMode;
 }
@@ -124,8 +122,7 @@ export const BackupRecoveryView: React.FC<BackupRecoveryViewProps> = ({
   onSnoozeReminder,
   onApplyRestore,
   onImportCsvEntries,
-  onImportAiEntries,
-  customCategories,
+  customCategories: _customCategories,
   authMode = 'offline',
 }) => {
   const authVisibility = getAuthFeatureVisibility(authMode);
@@ -1694,17 +1691,6 @@ export const BackupRecoveryView: React.FC<BackupRecoveryViewProps> = ({
           )}
         </section>
       </div>
-
-      {/* Offline-Only AI Import (hidden completely in Google mode) */}
-      {authVisibility.showAiImport && (
-        <AiImportPanel
-          t={t}
-          language={language}
-          existingEntries={vault.notes}
-          customCategories={customCategories ?? vault.customCategories ?? []}
-          onImportEntries={onImportAiEntries ?? onImportCsvEntries}
-        />
-      )}
 
       {/* Step 5 / Batch 8: Client-Side CSV Import Wizard */}
       {authVisibility.showImport && (

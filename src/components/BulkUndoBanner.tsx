@@ -57,7 +57,11 @@ export const BulkUndoBanner: React.FC<BulkUndoBannerProps> = ({
         />
         <div className="min-w-0 space-y-1">
           <p className="text-[15.5px] sm:text-sm font-bold leading-snug text-teal-950 dark:text-teal-100">
-            {record.kind === 'csv_import' ? t.bulkUndoCsvTitle : t.bulkUndoBackupMergeTitle}
+            {record.kind === 'ai_import'
+              ? t.bulkUndoAiTitle
+              : record.kind === 'csv_import'
+                ? t.bulkUndoCsvTitle
+                : t.bulkUndoBackupMergeTitle}
           </p>
           {summaryParts.length > 0 && (
             <p className="text-[13.5px] sm:text-xs font-medium leading-relaxed text-teal-900 dark:text-teal-200">

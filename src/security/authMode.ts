@@ -95,12 +95,11 @@ export function getGoogleAuthStatus(): GoogleAuthStatus {
 /**
  * Single source of truth for Google-mode vs Offline-mode feature visibility.
  *
- * When `mode === 'google'`, Export, Import (including CSV and AI Import),
+ * When `mode === 'google'`, Export / Encrypted Backup, CSV Import, Backup Restore,
  * Sharing (Local Sync), Master Password, and Recovery / Recovery Key are
  * completely hidden (not rendered, not merely disabled).
- *
- * When `mode === 'offline'`, every existing offline feature remains visible,
- * along with the Offline-only AI Import entry point.
+ * AI Import is available in BOTH modes, saving strictly into the active mode's
+ * isolated device-local AES-256-GCM vault only after explicit confirmation.
  */
 export function getAuthFeatureVisibility(mode: AuthMode): AuthFeatureVisibility {
   if (mode === 'google') {
@@ -108,7 +107,7 @@ export function getAuthFeatureVisibility(mode: AuthMode): AuthFeatureVisibility 
       mode: 'google',
       showExport: false,
       showImport: false,
-      showAiImport: false,
+      showAiImport: true,
       showSharing: false,
       showMasterPassword: false,
       showRecovery: false,
@@ -155,6 +154,7 @@ export function canAccessSettingsCategoryInAuthMode(
   if (category === null) return true;
   const vis = getAuthFeatureVisibility(mode);
   if (category === 'backup-sync') return vis.showBackupSyncSettings;
+  if (category === 'ai-import') return vis.showAiImport;
   return true;
 }
 

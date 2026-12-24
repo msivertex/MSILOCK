@@ -2559,19 +2559,20 @@ export default function App() {
     [vault, persistVaultPayload, showToast, t]
   );
 
-  // Offline-only AI Import Commit (reuses exact atomic encrypted save + bulk undo path)
+  // AI Import Commit (available in both Offline and Google modes; saves atomically into the
+  // active mode's isolated encrypted AES-256-GCM vault via persistVaultPayload + bulk undo)
   const handleImportAiEntries = useCallback(
     async (
       entries: VaultEntry[]
     ): Promise<{ ok: boolean; added: number; error?: string }> => {
-      if (authMode !== 'offline' || !vault || entries.length === 0) {
+      if (!authVisibility.showAiImport || !vault || entries.length === 0) {
         return { ok: false, added: 0, error: t.aiImportFailedError };
       }
       const nextPayload: VaultPayload = {
         ...vault,
         notes: [...entries, ...vault.notes],
       };
-      const undoSnapshot = captureBulkUndoRecord('csv_import', vault, nextPayload);
+      const undoSnapshot = captureBulkUndoRecord('ai_import', vault, nextPayload);
       const saved = await persistVaultPayload(nextPayload);
       if (!saved.ok) {
         return { ok: false, added: 0, error: saved.error || t.aiImportFailedError };
@@ -2582,7 +2583,7 @@ export default function App() {
       showToast(t.aiImportImportedToast(entries.length));
       return { ok: true, added: entries.length };
     },
-    [authMode, vault, persistVaultPayload, showToast, t]
+    [authVisibility.showAiImport, vault, persistVaultPayload, showToast, t]
   );
 
   // Strict Offline-vs-Google isolation: signing out / switching back signs out Firebase Auth,
@@ -3439,6 +3440,7 @@ export default function App() {
         authMode={authMode}
         googleProfile={googleSession}
         onSignOutGoogle={() => void handleSignOutGoogleToOffline()}
+        onSwitchToOffline={() => void handleSignOutGoogleToOffline()}
       />
 
       {/* Main Responsive Shell: Desktop Frosted Side Rail + Workspace */}
@@ -3753,7 +3755,6 @@ export default function App() {
                 onSnoozeReminder={handleSnoozeReminder}
                 onApplyRestore={handleApplyRestore}
                 onImportCsvEntries={handleImportCsvEntries}
-                onImportAiEntries={handleImportAiEntries}
                 customCategories={vault.customCategories ?? []}
                 authMode={authMode}
               />
@@ -3817,6 +3818,7 @@ export default function App() {
                 onOpenTrash={() => setActiveSection('trash')}
                 onOpenBackup={() => handleNavClick('backup')}
                 onOpenSync={() => handleNavClick('sync')}
+                onImportAiEntries={handleImportAiEntries}
                 onResetVault={handleResetVault}
                 activeCategory={settingsCategory}
                 onSelectCategory={(next) => {

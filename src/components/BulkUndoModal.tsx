@@ -165,9 +165,11 @@ export const BulkUndoModal: React.FC<BulkUndoModalProps> = ({
                 id="bulk-undo-modal-title"
                 className="text-[18.5px] sm:text-base font-bold leading-snug text-slate-900 dark:text-white"
               >
-                {record.kind === 'csv_import'
-                  ? t.bulkUndoModalTitleCsv
-                  : t.bulkUndoModalTitleBackupMerge}
+                {record.kind === 'ai_import'
+                  ? t.bulkUndoModalTitleAi
+                  : record.kind === 'csv_import'
+                    ? t.bulkUndoModalTitleCsv
+                    : t.bulkUndoModalTitleBackupMerge}
               </h2>
               <p className="mt-1 text-[13.5px] sm:text-xs leading-relaxed text-slate-600 dark:text-slate-300">
                 {t.bulkUndoModalSubtitle}
