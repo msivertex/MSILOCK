@@ -1721,6 +1721,20 @@ export const EntryModal: React.FC<EntryModalProps> = ({
 
                       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4">
                         <div>
+                          {renderFieldHeader(t.fieldRoutingNumber, 'optional', 'field-routingNumber')}
+                          <input
+                            id="field-routingNumber"
+                            type="text"
+                            autoComplete="off"
+                            value={fields.routingNumber ?? ''}
+                            onChange={(e) => setField('routingNumber', e.target.value)}
+                            placeholder={t.fieldRoutingNumberPlaceholder}
+                            disabled={saving}
+                            className={`${INPUT_CLASS} font-mono`}
+                          />
+                        </div>
+
+                        <div>
                           {renderFieldHeader(t.fieldRoutingOrBranch, 'optional', 'field-routing')}
                           <input
                             id="field-routing"
@@ -1733,7 +1747,39 @@ export const EntryModal: React.FC<EntryModalProps> = ({
                             className={INPUT_CLASS}
                           />
                         </div>
+                      </div>
 
+                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4">
+                        <div>
+                          {renderFieldHeader(t.fieldIban, 'optional', 'field-iban')}
+                          <input
+                            id="field-iban"
+                            type="text"
+                            autoComplete="off"
+                            value={fields.iban ?? ''}
+                            onChange={(e) => setField('iban', e.target.value)}
+                            placeholder={t.fieldIbanPlaceholder}
+                            disabled={saving}
+                            className={`${INPUT_CLASS} font-mono`}
+                          />
+                        </div>
+
+                        <div>
+                          {renderFieldHeader(t.fieldSwiftBic, 'optional', 'field-swiftBic')}
+                          <input
+                            id="field-swiftBic"
+                            type="text"
+                            autoComplete="off"
+                            value={fields.swiftBic ?? ''}
+                            onChange={(e) => setField('swiftBic', e.target.value)}
+                            placeholder={t.fieldSwiftBicPlaceholder}
+                            disabled={saving}
+                            className={`${INPUT_CLASS} font-mono`}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4">
                         {renderMaskedFieldInput(
                           'phoneNumber',
                           t.fieldPhoneNumber,

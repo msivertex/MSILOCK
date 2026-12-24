@@ -79,6 +79,7 @@ import {
   checkPhotoImportRateLimit,
   classifyGeminiPhotoError,
   handlePhotoImportRequest,
+  handleSmartTextImportRequest,
   PHOTO_IMPORT_GEMINI_MODEL,
   resetPhotoImportRateLimitForTests,
   sanitizeGeminiPhotoExtractionOutput,
@@ -86,6 +87,7 @@ import {
 } from '../server/photoImportApi';
 import vercelPhotoStatusHandler from '../api/ai-import/status';
 import vercelPhotoImportHandler from '../api/ai-import/photo';
+import vercelSmartImportHandler from '../api/ai-import/smart';
 import {
   MAX_BACKUP_FILE_BYTES,
   analyzeBackupMergePreview,
@@ -6967,6 +6969,753 @@ async function run() {
   } catch (err) {
     record(
       'Batch 13/14: Real Firebase Google Login, Isolated Encrypted Google Vault, Visibility Matrix & Gemini Photo AI Import',
+      false,
+      String(err)
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Batch 16: Add Old Document Labelled Line Parser & AI Normalization (EN/BN)
+  // ---------------------------------------------------------------------------
+  try {
+    const assertNoLeak = (label: string, content: string, forbidden: string[]) => {
+      for (const token of forbidden) {
+        if (content.toLowerCase().includes(token.toLowerCase())) {
+          throw new Error(`[${label}] Notes leaked "${token}" inside content="${content}"`);
+        }
+      }
+    };
+
+    const parseSingle = (text: string) => {
+      const res = extractAiImportCandidates({ kind: 'paste', text }, [], []);
+      if (!res.ok || res.candidates.length !== 1) {
+        throw new Error(`Expected 1 candidate for ${JSON.stringify(text)}, got ${res.ok ? res.candidates.length : res.code}`);
+      }
+      return res.candidates[0];
+    };
+
+    // 1) Password labels (EN/BN, NFC & decomposed য়, separators -, –, —, :, =, leading bullets)
+    const p1 = parseSingle('Password - dummyPass123');
+    if (p1.fields.password !== 'dummyPass123' || p1.content !== '') {
+      throw new Error(`Password hyphen failed: password=${JSON.stringify(p1.fields.password)}, content=${JSON.stringify(p1.content)}`);
+    }
+    assertNoLeak('p1', p1.content, ['Password', 'dummyPass123']);
+
+    const p2 = parseSingle('Password: dummyPass-456:x');
+    if (p2.fields.password !== 'dummyPass-456:x' || p2.content !== '') {
+      throw new Error(`Password inner separators failed: password=${JSON.stringify(p2.fields.password)}, content=${JSON.stringify(p2.content)}`);
+    }
+    assertNoLeak('p2', p2.content, ['Password', 'dummyPass-456:x']);
+
+    // Decomposed Bangla য় (U+09AF U+09BC)
+    const p3 = parseSingle('পাসওয়ার্ড - dummyBnPass789');
+    if (p3.fields.password !== 'dummyBnPass789' || p3.content !== '') {
+      throw new Error(`Bangla decomposed password hyphen failed: password=${JSON.stringify(p3.fields.password)}, content=${JSON.stringify(p3.content)}`);
+    }
+    assertNoLeak('p3', p3.content, ['পাসওয়ার্ড', 'পাসওয়ার্ড', 'dummyBnPass789']);
+
+    // Precomposed Bangla য় (U+09DF)
+    const p3nfc = parseSingle('পাসওয়ার্ড - dummyBnPassNfc');
+    if (p3nfc.fields.password !== 'dummyBnPassNfc' || p3nfc.content !== '') {
+      throw new Error(`Bangla NFC password hyphen failed: password=${JSON.stringify(p3nfc.fields.password)}, content=${JSON.stringify(p3nfc.content)}`);
+    }
+
+    const p4 = parseSingle('পাসওয়ার্ড: dummyBnPass000');
+    if (p4.fields.password !== 'dummyBnPass000' || p4.content !== '') {
+      throw new Error(`Bangla password colon failed: password=${JSON.stringify(p4.fields.password)}, content=${JSON.stringify(p4.content)}`);
+    }
+
+    const p5 = parseSingle('Pass = dummyEq=1');
+    if (p5.fields.password !== 'dummyEq=1' || p5.content !== '') {
+      throw new Error(`Pass equals failed: password=${JSON.stringify(p5.fields.password)}, content=${JSON.stringify(p5.content)}`);
+    }
+
+    const p6 = parseSingle('পাস — dummyEmDash-2');
+    if (p6.fields.password !== 'dummyEmDash-2' || p6.content !== '') {
+      throw new Error(`Bangla short pass em-dash failed: password=${JSON.stringify(p6.fields.password)}, content=${JSON.stringify(p6.content)}`);
+    }
+
+    const p7 = parseSingle('- Password – dummyEnDash:3');
+    if (p7.fields.password !== 'dummyEnDash:3' || p7.content !== '') {
+      throw new Error(`Bullet + en-dash password failed: password=${JSON.stringify(p7.fields.password)}, content=${JSON.stringify(p7.content)}`);
+    }
+
+    // 2) Email labels (EN/BN)
+    const e1 = parseSingle('Email - dummy@example.com');
+    if (e1.fields.email !== 'dummy@example.com' || e1.content !== '') {
+      throw new Error(`Email hyphen failed: email=${JSON.stringify(e1.fields.email)}, content=${JSON.stringify(e1.content)}`);
+    }
+    assertNoLeak('e1', e1.content, ['Email', 'dummy@example.com']);
+
+    const e2 = parseSingle('ইমেইল - dummy2@example.com');
+    if (e2.fields.email !== 'dummy2@example.com' || e2.content !== '') {
+      throw new Error(`Bangla email hyphen failed: email=${JSON.stringify(e2.fields.email)}, content=${JSON.stringify(e2.content)}`);
+    }
+    assertNoLeak('e2', e2.content, ['ইমেইল', 'dummy2@example.com']);
+
+    const e3 = parseSingle('E-mail: dummy3@example.com');
+    const e4 = parseSingle('Mail – dummy4@example.com');
+    const e5 = parseSingle('ই-মেইল — dummy5@example.com');
+    const e6 = parseSingle('মেইল = dummy6@example.com');
+    if (
+      e3.fields.email !== 'dummy3@example.com' || e3.content !== '' ||
+      e4.fields.email !== 'dummy4@example.com' || e4.content !== '' ||
+      e5.fields.email !== 'dummy5@example.com' || e5.content !== '' ||
+      e6.fields.email !== 'dummy6@example.com' || e6.content !== ''
+    ) {
+      throw new Error('Extended EN/BN email label variants failed');
+    }
+
+    // 3) Username labels (EN/BN)
+    const u1 = parseSingle('Username: dummy_user');
+    if (u1.fields.username !== 'dummy_user' || u1.content !== '') {
+      throw new Error(`Username colon failed: username=${JSON.stringify(u1.fields.username)}, content=${JSON.stringify(u1.content)}`);
+    }
+    assertNoLeak('u1', u1.content, ['Username', 'dummy_user']);
+
+    const u2 = parseSingle('ইউজারনেম - dummy_bn_user');
+    if (u2.fields.username !== 'dummy_bn_user' || u2.content !== '') {
+      throw new Error(`Bangla username hyphen failed: username=${JSON.stringify(u2.fields.username)}, content=${JSON.stringify(u2.content)}`);
+    }
+    assertNoLeak('u2', u2.content, ['ইউজারনেম', 'dummy_bn_user']);
+
+    const u3 = parseSingle('User name - dummy_two_word');
+    const u4 = parseSingle('User = dummy_short_user');
+    const u5 = parseSingle('ইউজার নেম: dummy_bn_space');
+    const u6 = parseSingle('ব্যবহারকারীর নাম — dummy_bn_full');
+    if (
+      u3.fields.username !== 'dummy_two_word' || u3.content !== '' ||
+      u4.fields.username !== 'dummy_short_user' || u4.content !== '' ||
+      u5.fields.username !== 'dummy_bn_space' || u5.content !== '' ||
+      u6.fields.username !== 'dummy_bn_full' || u6.content !== ''
+    ) {
+      throw new Error('Extended EN/BN username label variants failed');
+    }
+
+    // 4) Multi-line mixed block with title, website, Email, Username, Password (any order + bullets/numbering) + 1 ordinary note line
+    const mixedBlock = [
+      'Demo Portal Account',
+      'Website - https://demo.example.com/login',
+      '1. Email - dummy@example.com',
+      '• ইউজারনেম - dummy_bn_user',
+      '২. পাসওয়ার্ড - dummyPass-456:x',
+      'Ordinary note line kept safely in notes',
+    ].join('\n');
+    const mixedCand = parseSingle(mixedBlock);
+    if (
+      mixedCand.title !== 'Demo Portal Account' ||
+      mixedCand.fields.website !== 'https://demo.example.com/login' ||
+      mixedCand.fields.email !== 'dummy@example.com' ||
+      mixedCand.fields.username !== 'dummy_bn_user' ||
+      mixedCand.fields.password !== 'dummyPass-456:x' ||
+      mixedCand.content !== 'Ordinary note line kept safely in notes'
+    ) {
+      throw new Error(
+        `Multi-line mixed block failed: title=${JSON.stringify(mixedCand.title)}, fields=${JSON.stringify(mixedCand.fields)}, content=${JSON.stringify(mixedCand.content)}`
+      );
+    }
+    assertNoLeak('mixedBlock', mixedCand.content, [
+      'Email',
+      'dummy@example.com',
+      'ইউজারনেম',
+      'dummy_bn_user',
+      'পাসওয়ার্ড',
+      'dummyPass-456:x',
+    ]);
+
+    // 5) Duplicate labelled credential lines preserve the primary value without silent overwrite, surface conflicts for review, and never leak into Notes
+    const dupBlock = [
+      'Demo Duplicate Entry',
+      'Email - first.dummy@example.com',
+      'Email: second.dummy@example.com',
+      'Password - firstDummyPass',
+      'পাসওয়ার্ড - secondDummyPass',
+      'Only ordinary note remains',
+    ].join('\n');
+    const dupCand = parseSingle(dupBlock);
+    const dupEmailConflict = dupCand.fieldConflicts.find((c) => c.field === 'email');
+    const dupPassConflict = dupCand.fieldConflicts.find((c) => c.field === 'password');
+    if (
+      dupCand.fields.email !== 'first.dummy@example.com' ||
+      dupCand.fields.password !== 'firstDummyPass' ||
+      !dupCand.hasConflicts ||
+      !dupEmailConflict ||
+      !dupEmailConflict.values.includes('first.dummy@example.com') ||
+      !dupEmailConflict.values.includes('second.dummy@example.com') ||
+      !dupPassConflict ||
+      !dupPassConflict.values.includes('firstDummyPass') ||
+      !dupPassConflict.values.includes('secondDummyPass') ||
+      dupCand.content !== 'Only ordinary note remains'
+    ) {
+      throw new Error(
+        `Duplicate labelled lines leaked or mismatched: fields=${JSON.stringify(dupCand.fields)}, conflicts=${JSON.stringify(dupCand.fieldConflicts)}, content=${JSON.stringify(dupCand.content)}`
+      );
+    }
+    assertNoLeak('dupBlock', dupCand.content, [
+      'first.dummy@example.com',
+      'second.dummy@example.com',
+      'firstDummyPass',
+      'secondDummyPass',
+      'Email',
+      'Password',
+      'পাসওয়ার্ড',
+    ]);
+
+    // 6) JSON & CSV values with leading labels also get stripped cleanly
+    const labelledJson = JSON.stringify([
+      {
+        title: 'Demo JSON Portal',
+        email: 'ইমেইল - dummy.json@example.com',
+        username: 'Username: dummy_json_user',
+        password: 'Password - dummyJson-1:2',
+        notes: 'পাসওয়ার্ড: leakedPass99\nKeep json ordinary note',
+      },
+    ]);
+    const labelledJsonRes = extractAiImportCandidates(
+      { kind: 'file', text: labelledJson, fileName: 'dummy-labelled.json' },
+      [],
+      []
+    );
+    if (
+      !labelledJsonRes.ok ||
+      labelledJsonRes.candidates.length !== 1 ||
+      labelledJsonRes.candidates[0].fields.email !== 'dummy.json@example.com' ||
+      labelledJsonRes.candidates[0].fields.username !== 'dummy_json_user' ||
+      labelledJsonRes.candidates[0].fields.password !== 'dummyJson-1:2' ||
+      labelledJsonRes.candidates[0].content !== 'Keep json ordinary note'
+    ) {
+      throw new Error(
+        `JSON labelled normalization failed: ${JSON.stringify(labelledJsonRes.ok ? labelledJsonRes.candidates : labelledJsonRes.code)}`
+      );
+    }
+
+    // 7) Server/AI photo extraction normalization path (sanitizeGeminiPhotoExtractionOutput + buildCandidatesFromAiRawItems)
+    const aiRawSanitized = sanitizeGeminiPhotoExtractionOutput(
+      JSON.stringify({
+        entries: [
+          {
+            title: 'Demo Photo Card A',
+            website: 'https://portal.example.com',
+            email: 'Email - dummy.ai@example.com',
+            username: 'ইউজারনেম: dummy_ai_user',
+            password: 'পাসওয়ার্ড - dummyAiPass-456:x',
+            content: 'Password - dummyExtraLeak\nKeep ordinary photo note A',
+          },
+          {
+            title: 'Demo Photo Card B',
+            content: [
+              'ইমেইল - dummy.notes@example.com',
+              'Username: dummy_notes_user',
+              'Password: dummyNotesPass-9:0',
+              'Keep ordinary photo note B',
+            ].join('\n'),
+          },
+        ],
+      })
+    );
+    if (aiRawSanitized.entries.length !== 2) {
+      throw new Error(`Expected 2 sanitized AI items, got ${aiRawSanitized.entries.length}`);
+    }
+    const aiOutcome = buildCandidatesFromAiRawItems(aiRawSanitized.entries, [], []);
+    if (!aiOutcome.ok || aiOutcome.candidates.length !== 2) {
+      throw new Error(`Expected 2 AI photo candidates, got ${aiOutcome.ok ? aiOutcome.candidates.length : aiOutcome.code}`);
+    }
+    const aiA = aiOutcome.candidates[0];
+    const aiB = aiOutcome.candidates[1];
+    if (
+      aiA.fields.email !== 'dummy.ai@example.com' ||
+      aiA.fields.username !== 'dummy_ai_user' ||
+      aiA.fields.password !== 'dummyAiPass-456:x' ||
+      aiA.content !== 'Keep ordinary photo note A' ||
+      aiB.fields.email !== 'dummy.notes@example.com' ||
+      aiB.fields.username !== 'dummy_notes_user' ||
+      aiB.fields.password !== 'dummyNotesPass-9:0' ||
+      aiB.content !== 'Keep ordinary photo note B'
+    ) {
+      throw new Error(
+        `AI photo normalization failed: A=${JSON.stringify({ fields: aiA.fields, content: aiA.content })}, B=${JSON.stringify({ fields: aiB.fields, content: aiB.content })}`
+      );
+    }
+    assertNoLeak('aiA', aiA.content, ['Password', 'dummyExtraLeak', 'dummyAiPass-456:x']);
+    assertNoLeak('aiB', aiB.content, ['ইমেইল', 'Username', 'Password', 'dummyNotesPass-9:0', 'dummy.notes@example.com', 'dummy_notes_user']);
+
+    record(
+      'Batch 16: Add Old Document Labelled Line Parser & AI Normalization (EN/BN)',
+      true,
+      'Verified EN/BN Password/Email/Username label stripping (-/–/—/:/=), NFC+decomposed Bangla labels, inner-separator preservation, leading bullets/numbering, multi-line & duplicate handling with zero Notes leakage, JSON normalization, and server/AI photo extraction normalization'
+    );
+  } catch (err) {
+    record(
+      'Batch 16: Add Old Document Labelled Line Parser & AI Normalization (EN/BN)',
+      false,
+      String(err)
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Batch 17: Add Old Document Smart Agent (Messy Text, FB/Bank EN+BN, Files, Photo, Conflicts)
+  // ---------------------------------------------------------------------------
+  try {
+    const assertSmartNoLeak = (label: string, content: string, forbidden: string[]) => {
+      for (const token of forbidden) {
+        if (content.toLowerCase().includes(token.toLowerCase())) {
+          throw new Error(`[${label}] Notes leaked "${token}" inside content=${JSON.stringify(content)}`);
+        }
+      }
+    };
+
+    // 1) Messy one-line Facebook + Email + Password + extra note
+    const t1 = extractAiImportCandidates(
+      {
+        kind: 'paste',
+        text: 'facebook dummy.fb.user, Email - dummy@example.com, Password: dummyPass-1:x, extra note here',
+      },
+      [],
+      []
+    );
+    if (!t1.ok || t1.candidates.length !== 1) {
+      throw new Error(`Smart test 1 expected 1 candidate, got ${t1.ok ? t1.candidates.length : t1.code}`);
+    }
+    const c1 = t1.candidates[0];
+    if (
+      c1.categoryId !== 'social' ||
+      c1.fields.platform !== 'Facebook' ||
+      c1.fields.username !== 'dummy.fb.user' ||
+      c1.fields.email !== 'dummy@example.com' ||
+      c1.fields.password !== 'dummyPass-1:x' ||
+      !c1.fields.website?.includes('facebook.com') ||
+      c1.content !== 'extra note here'
+    ) {
+      throw new Error(`Smart test 1 mismatch: ${JSON.stringify({ cat: c1.categoryId, fields: c1.fields, content: c1.content })}`);
+    }
+    assertSmartNoLeak('smart-t1', c1.content, ['dummy.fb.user', 'dummy@example.com', 'dummyPass-1:x', 'Email', 'Password']);
+
+    // 1b) Facebook profile URL handle extraction
+    const t1Url = extractAiImportCandidates(
+      {
+        kind: 'paste',
+        text: 'https://www.facebook.com/dummy.profile.handle\nPassword - dummyFbUrlPass!9',
+      },
+      [],
+      []
+    );
+    if (
+      !t1Url.ok ||
+      t1Url.candidates[0].categoryId !== 'social' ||
+      t1Url.candidates[0].fields.platform !== 'Facebook' ||
+      t1Url.candidates[0].fields.username !== 'dummy.profile.handle' ||
+      t1Url.candidates[0].fields.website !== 'https://www.facebook.com/dummy.profile.handle' ||
+      t1Url.candidates[0].fields.password !== 'dummyFbUrlPass!9' ||
+      t1Url.candidates[0].content !== ''
+    ) {
+      throw new Error(`Smart test 1b (FB URL handle) failed: ${JSON.stringify(t1Url.ok ? t1Url.candidates : t1Url.code)}`);
+    }
+
+    // 2) Bengali Facebook block (both slash-delimited and newline-delimited)
+    for (const sep of [' / ', '\n']) {
+      const bnFbText = [
+        'ফেসবুক',
+        'নাম - Dummy Person',
+        'ইমেইল - dummy@example.com',
+        'পাসওয়ার্ড - dummyBnPass123',
+        'একটি নোট',
+      ].join(sep);
+      const t2 = extractAiImportCandidates({ kind: 'paste', text: bnFbText }, [], []);
+      if (!t2.ok || t2.candidates.length !== 1) {
+        throw new Error(`Smart test 2 (${JSON.stringify(sep)}) expected 1 candidate`);
+      }
+      const c2 = t2.candidates[0];
+      if (
+        c2.categoryId !== 'social' ||
+        c2.fields.platform !== 'Facebook' ||
+        c2.title !== 'Dummy Person' ||
+        c2.fields.email !== 'dummy@example.com' ||
+        c2.fields.password !== 'dummyBnPass123' ||
+        !c2.fields.website?.includes('facebook.com') ||
+        c2.content !== 'একটি নোট'
+      ) {
+        throw new Error(`Smart test 2 (${JSON.stringify(sep)}) mismatch: ${JSON.stringify({ title: c2.title, cat: c2.categoryId, fields: c2.fields, content: c2.content })}`);
+      }
+      assertSmartNoLeak('smart-t2', c2.content, ['Dummy Person', 'dummy@example.com', 'dummyBnPass123', 'ইমেইল', 'পাসওয়ার্ড']);
+    }
+
+    // 3) Bank block (one-line messy with leading zeros, account vs routing never swapped, branch + leftover note)
+    const t3 = extractAiImportCandidates(
+      {
+        kind: 'paste',
+        text: 'Dummy Bank, Name: Dummy Person, Account Number - 000123456789, Routing: 021000021, Branch - Dummy Branch, keep this note',
+      },
+      [],
+      []
+    );
+    if (!t3.ok || t3.candidates.length !== 1) {
+      throw new Error(`Smart test 3 expected 1 candidate, got ${t3.ok ? t3.candidates.length : t3.code}`);
+    }
+    const c3 = t3.candidates[0];
+    if (
+      c3.categoryId !== 'bank' ||
+      c3.fields.bankName !== 'Dummy Bank' ||
+      c3.fields.accountHolder !== 'Dummy Person' ||
+      c3.fields.accountNumber !== '000123456789' ||
+      c3.fields.routingNumber !== '021000021' ||
+      c3.fields.routingOrBranch !== 'Dummy Branch' ||
+      c3.content !== 'keep this note'
+    ) {
+      throw new Error(`Smart test 3 mismatch: ${JSON.stringify({ title: c3.title, cat: c3.categoryId, fields: c3.fields, content: c3.content })}`);
+    }
+    assertSmartNoLeak('smart-t3', c3.content, ['000123456789', '021000021', 'Dummy Bank', 'Dummy Person', 'Dummy Branch']);
+
+    // 4) Bengali bank block + IBAN/SWIFT preservation
+    const t4 = extractAiImportCandidates(
+      {
+        kind: 'paste',
+        text: [
+          'ব্যাংক - ডামি ব্যাংক',
+          'নাম - Dummy Holder',
+          'অ্যাকাউন্ট নম্বর - 009876543210',
+          'রাউটিং নম্বর: 015270123',
+          'শাখা - মতিঝিল শাখা',
+          'IBAN: GB29NWBK60161331926819',
+          'SWIFT: DUMMYBDDH',
+          'শুধু এই নোট থাকবে',
+        ].join('\n'),
+      },
+      [],
+      []
+    );
+    if (!t4.ok || t4.candidates.length !== 1) {
+      throw new Error(`Smart test 4 expected 1 candidate`);
+    }
+    const c4 = t4.candidates[0];
+    if (
+      c4.categoryId !== 'bank' ||
+      c4.fields.bankName !== 'ডামি ব্যাংক' ||
+      c4.fields.accountHolder !== 'Dummy Holder' ||
+      c4.fields.accountNumber !== '009876543210' ||
+      c4.fields.routingNumber !== '015270123' ||
+      c4.fields.routingOrBranch !== 'মতিঝিল শাখা' ||
+      c4.fields.iban !== 'GB29NWBK60161331926819' ||
+      c4.fields.swiftBic !== 'DUMMYBDDH' ||
+      c4.content !== 'শুধু এই নোট থাকবে'
+    ) {
+      throw new Error(`Smart test 4 mismatch: ${JSON.stringify({ cat: c4.categoryId, fields: c4.fields, content: c4.content })}`);
+    }
+    assertSmartNoLeak('smart-t4', c4.content, ['009876543210', '015270123', 'ডামি ব্যাংক', 'GB29NWBK60161331926819', 'DUMMYBDDH']);
+
+    // 4b) Unlabelled 9-digit routing near bank context -> suggested as routingNumber & flagged low confidence;
+    //     Unlabelled long digit string without context -> NEVER silently assigned to account/routing/card/phone, kept in Notes & flagged uncertain.
+    const t4Guess = extractAiImportCandidates(
+      {
+        kind: 'paste',
+        text: 'Dummy Bank\n021000021',
+      },
+      [],
+      []
+    );
+    if (
+      !t4Guess.ok ||
+      t4Guess.candidates[0].fields.routingNumber !== '021000021' ||
+      !t4Guess.candidates[0].isUncertain ||
+      t4Guess.candidates[0].fieldConfidence?.routingNumber !== 'low' ||
+      !t4Guess.candidates[0].uncertaintyReasons.includes('unlabelled_routing_guess')
+    ) {
+      throw new Error(`Smart test 4b (9-digit routing guess guard) failed: ${JSON.stringify(t4Guess.ok ? t4Guess.candidates[0] : t4Guess.code)}`);
+    }
+
+    const t4Ambig = extractAiImportCandidates(
+      {
+        kind: 'paste',
+        text: 'Random Record\n000999888777666',
+      },
+      [],
+      []
+    );
+    if (
+      !t4Ambig.ok ||
+      t4Ambig.candidates[0].fields.accountNumber !== undefined ||
+      t4Ambig.candidates[0].fields.routingNumber !== undefined ||
+      t4Ambig.candidates[0].fields.cardNumber !== undefined ||
+      t4Ambig.candidates[0].fields.phoneNumber !== undefined ||
+      !t4Ambig.candidates[0].content.includes('000999888777666') ||
+      !t4Ambig.candidates[0].isUncertain ||
+      !t4Ambig.candidates[0].uncertaintyReasons.includes('unlabelled_ambiguous_number')
+    ) {
+      throw new Error(`Smart test 4b (ambiguous unlabelled long digits guard) failed: ${JSON.stringify(t4Ambig.ok ? t4Ambig.candidates[0] : t4Ambig.code)}`);
+    }
+
+    // 5) Unlabelled shapes: bare email + bare URL + title line
+    const t5 = extractAiImportCandidates(
+      {
+        kind: 'paste',
+        text: 'My Dummy Workspace\ndummy@example.com\nhttps://example.com',
+      },
+      [],
+      []
+    );
+    if (!t5.ok || t5.candidates.length !== 1) {
+      throw new Error('Smart test 5 expected 1 candidate');
+    }
+    const c5 = t5.candidates[0];
+    if (
+      c5.title !== 'My Dummy Workspace' ||
+      c5.fields.email !== 'dummy@example.com' ||
+      c5.fields.website !== 'https://example.com/' ||
+      c5.content !== ''
+    ) {
+      throw new Error(`Smart test 5 mismatch: ${JSON.stringify({ title: c5.title, fields: c5.fields, content: c5.content })}`);
+    }
+
+    // 6) Value-on-next-line & common label typos (Passwrod:\ndummyPass999, Emial - dummy@example.com, Usrname:)
+    const t6 = extractAiImportCandidates(
+      {
+        kind: 'paste',
+        text: 'Dummy Typo Portal\nEmial - dummy@example.com\nUsrname:\ndummy_typo_user\nPasswrod:\ndummyPass999\nKeep ordinary line',
+      },
+      [],
+      []
+    );
+    if (!t6.ok || t6.candidates.length !== 1) {
+      throw new Error('Smart test 6 expected 1 candidate');
+    }
+    const c6 = t6.candidates[0];
+    if (
+      c6.title !== 'Dummy Typo Portal' ||
+      c6.fields.email !== 'dummy@example.com' ||
+      c6.fields.username !== 'dummy_typo_user' ||
+      c6.fields.password !== 'dummyPass999' ||
+      c6.content !== 'Keep ordinary line'
+    ) {
+      throw new Error(`Smart test 6 mismatch: ${JSON.stringify({ title: c6.title, fields: c6.fields, content: c6.content })}`);
+    }
+    assertSmartNoLeak('smart-t6', c6.content, ['dummyPass999', 'dummy@example.com', 'dummy_typo_user', 'Passwrod', 'Emial']);
+
+    // 7) Photo / AI extraction fixture output with labels attached and misplaced bank/facebook fields in notes
+    const photoFixtureJson = JSON.stringify({
+      entries: [
+        {
+          category: 'social',
+          title: 'Facebook: dummy.photo.fb',
+          username: 'FB username - dummy.photo.fb',
+          email: 'Emial - dummy.photo@example.com',
+          password: 'পাসওয়ার্ড - dummyPhotoPass-1:2',
+          notes: 'Phone: +8801700000001\ndummy.photo@example.com\nOnly genuine photo note',
+          fieldConfidence: { username: 'high', password: 'high' },
+        },
+        {
+          category: 'bank',
+          bankName: 'Bank: Dummy Photo Bank',
+          name: 'Name: Dummy Photo Holder',
+          notes: 'Account Number - 000444555666\nRouting: 021000021\nBranch - Photo Branch\nLeftover bank photo note',
+        },
+      ],
+    });
+    const t7Sanitized = sanitizeGeminiPhotoExtractionOutput(photoFixtureJson);
+    const t7Outcome = buildCandidatesFromAiRawItems(t7Sanitized.entries, [], [], 'photo', 'gemini_vision', 'photo');
+    if (!t7Outcome.ok || t7Outcome.candidates.length !== 2) {
+      throw new Error(`Smart test 7 expected 2 candidates`);
+    }
+    const [pFb, pBank] = t7Outcome.candidates;
+    if (
+      pFb.categoryId !== 'social' ||
+      pFb.fields.platform !== 'Facebook' ||
+      pFb.fields.username !== 'dummy.photo.fb' ||
+      pFb.fields.email !== 'dummy.photo@example.com' ||
+      pFb.fields.password !== 'dummyPhotoPass-1:2' ||
+      pFb.fields.phoneNumber !== '+8801700000001' ||
+      pFb.content !== 'Only genuine photo note' ||
+      pBank.categoryId !== 'bank' ||
+      pBank.fields.bankName !== 'Dummy Photo Bank' ||
+      pBank.fields.accountHolder !== 'Dummy Photo Holder' ||
+      pBank.fields.accountNumber !== '000444555666' ||
+      pBank.fields.routingNumber !== '021000021' ||
+      pBank.fields.routingOrBranch !== 'Photo Branch' ||
+      pBank.content !== 'Leftover bank photo note'
+    ) {
+      throw new Error(`Smart test 7 mismatch: fb=${JSON.stringify(pFb)}, bank=${JSON.stringify(pBank)}`);
+    }
+    assertSmartNoLeak('smart-t7-fb', pFb.content, ['dummy.photo.fb', 'dummy.photo@example.com', 'dummyPhotoPass-1:2', '+8801700000001']);
+    assertSmartNoLeak('smart-t7-bank', pBank.content, ['000444555666', '021000021', 'Photo Branch']);
+
+    // 8) File path: messy multi-entry .txt AND messy labelled .csv through the same pipeline
+    const messyTxtFile = [
+      'facebook dummy.txt.fb, Email - dummy.one@example.com, Passwrod: dummyTxtPass1, txt note 1',
+      '',
+      'Dummy File Bank',
+      'Account Holder - Dummy File User',
+      'Account Number: 000777888999',
+      'Routing Number - 021000021',
+      'Branch: File Branch',
+      'txt note 2',
+    ].join('\n');
+    const t8Txt = extractAiImportCandidates(
+      { kind: 'file', text: messyTxtFile, fileName: 'messy-old-doc.txt' },
+      [],
+      []
+    );
+    if (
+      !t8Txt.ok ||
+      t8Txt.candidates.length !== 2 ||
+      t8Txt.candidates[0].categoryId !== 'social' ||
+      t8Txt.candidates[0].fields.username !== 'dummy.txt.fb' ||
+      t8Txt.candidates[0].fields.password !== 'dummyTxtPass1' ||
+      t8Txt.candidates[0].content !== 'txt note 1' ||
+      t8Txt.candidates[1].categoryId !== 'bank' ||
+      t8Txt.candidates[1].fields.accountNumber !== '000777888999' ||
+      t8Txt.candidates[1].fields.routingNumber !== '021000021' ||
+      t8Txt.candidates[1].fields.routingOrBranch !== 'File Branch' ||
+      t8Txt.candidates[1].content !== 'txt note 2'
+    ) {
+      throw new Error(`Smart test 8 (.txt multi-entry) mismatch: ${JSON.stringify(t8Txt.ok ? t8Txt.candidates : t8Txt.code)}`);
+    }
+
+    const messyCsvFile = [
+      'Title,Email,Password,Notes',
+      '"Dummy CSV App","Email - dummy.csv@example.com","পাসওয়ার্ড - dummyCsvPass-1:2","Keep csv note 1"',
+      '"Dummy CSV Bank","bank.csv@example.com","Pass: dummyCsvPin9","Account Number - 001122334455\nRouting: 021000021\nKeep csv note 2"',
+    ].join('\n');
+    const t8Csv = extractAiImportCandidates(
+      { kind: 'file', text: messyCsvFile, fileName: 'messy-old-doc.csv' },
+      [],
+      []
+    );
+    if (
+      !t8Csv.ok ||
+      t8Csv.detectedFormat !== 'csv' ||
+      t8Csv.candidates.length !== 2 ||
+      t8Csv.candidates[0].fields.email !== 'dummy.csv@example.com' ||
+      t8Csv.candidates[0].fields.password !== 'dummyCsvPass-1:2' ||
+      t8Csv.candidates[0].content !== 'Keep csv note 1' ||
+      t8Csv.candidates[1].categoryId !== 'bank' ||
+      t8Csv.candidates[1].fields.accountNumber !== '001122334455' ||
+      t8Csv.candidates[1].fields.routingNumber !== '021000021' ||
+      t8Csv.candidates[1].content !== 'Keep csv note 2'
+    ) {
+      throw new Error(`Smart test 8 (.csv messy rows) mismatch: ${JSON.stringify(t8Csv.ok ? t8Csv.candidates : t8Csv.code)}`);
+    }
+
+    // 9) Conflict case: two different dummy passwords -> flagged for review with both values preserved, neither in Notes
+    const t9 = extractAiImportCandidates(
+      {
+        kind: 'paste',
+        text: [
+          'Dummy Conflict App',
+          'Email: dummy.conflict@example.com',
+          'Password - dummyConflictPassA',
+          'পাসওয়ার্ড: dummyConflictPassB',
+          'Keep conflict note',
+        ].join('\n'),
+      },
+      [],
+      []
+    );
+    if (!t9.ok || t9.candidates.length !== 1) {
+      throw new Error('Smart test 9 expected 1 candidate');
+    }
+    const c9 = t9.candidates[0];
+    const pwConflict = c9.fieldConflicts.find((fc) => fc.field === 'password');
+    if (
+      !c9.hasConflicts ||
+      !c9.isUncertain ||
+      !c9.uncertaintyReasons.includes('conflicting_values') ||
+      c9.fieldConfidence?.password !== 'low' ||
+      !pwConflict ||
+      !pwConflict.values.includes('dummyConflictPassA') ||
+      !pwConflict.values.includes('dummyConflictPassB') ||
+      c9.content !== 'Keep conflict note'
+    ) {
+      throw new Error(`Smart test 9 (conflict surfacing) mismatch: ${JSON.stringify(c9)}`);
+    }
+    assertSmartNoLeak('smart-t9', c9.content, ['dummyConflictPassA', 'dummyConflictPassB', 'Password', 'পাসওয়ার্ড']);
+
+    // 9b) Review UI SSR renders conflict picker (masked secrets!) + Bank routing/account/holder fields cleanly in EN & BN
+    for (const [lang, tr] of [['en', en], ['bn', bn]] as const) {
+      const reviewHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(AiImportPanel, {
+            t: tr,
+            language: lang,
+            existingEntries: [],
+            onImportEntries: async () => ({ ok: true, added: 0 }),
+            initialCandidates: [c9, c3],
+          })
+        )
+      );
+      if (
+        !reviewHtml.includes('data-ai-candidate-flag="conflict"') ||
+        !reviewHtml.includes('data-ai-conflict-picker="password"') ||
+        !reviewHtml.includes('data-ai-low-confidence="password"') ||
+        !reviewHtml.includes('type="password"') ||
+        reviewHtml.includes('dummyConflictPassB') || // alternative password option in conflict picker must stay masked by default!
+        !reviewHtml.includes('000123456789') ||
+        !reviewHtml.includes('021000021') ||
+        !reviewHtml.includes('Dummy Branch')
+      ) {
+        throw new Error(`[${lang}] Smart review UI SSR missing conflict picker, secret masking, or Bank fields`);
+      }
+    }
+
+    // 9c) Smart text API handler validation & mock enrichment pipeline
+    resetPhotoImportRateLimitForTests();
+    const smartMockResult = await handleSmartTextImportRequest(
+      { text: 'messy dummy input' },
+      {
+        clientIp: '198.51.100.55',
+        extractViaModel: async () => photoFixtureJson,
+      }
+    );
+    if (
+      smartMockResult.status !== 200 ||
+      !smartMockResult.body.ok ||
+      smartMockResult.body.entries.length !== 2 ||
+      smartMockResult.body.entries[1].accountNumber !== '000444555666' ||
+      smartMockResult.body.entries[1].routingNumber !== '021000021'
+    ) {
+      throw new Error(`handleSmartTextImportRequest mock pipeline failed: ${JSON.stringify(smartMockResult)}`);
+    }
+
+    const createSmartMockRes = () => {
+      let statusCode = 200;
+      let body: Record<string, unknown> | null = null;
+      const headers: Record<string, string> = {};
+      const res = {
+        setHeader(k: string, v: string) {
+          headers[k.toLowerCase()] = v;
+        },
+        status(code: number) {
+          statusCode = code;
+          return res;
+        },
+        json(payload: Record<string, unknown>) {
+          body = payload;
+          return res;
+        },
+        end(raw?: string) {
+          if (raw) {
+            try {
+              body = JSON.parse(raw) as Record<string, unknown>;
+            } catch {
+              body = { raw };
+            }
+          }
+        },
+      };
+      return { res, getStatus: () => statusCode, getBody: () => body };
+    };
+    const smartGetMock = createSmartMockRes();
+    await vercelSmartImportHandler({ method: 'GET', headers: {} } as never, smartGetMock.res as never);
+    if (smartGetMock.getStatus() !== 405 || smartGetMock.getBody()?.code !== 'method_not_allowed') {
+      throw new Error('Vercel /api/ai-import/smart non-POST guard failed');
+    }
+    resetPhotoImportRateLimitForTests();
+
+    record(
+      'Batch 17: Add Old Document Smart Agent (Messy Text, EN/BN FB & Bank, Files, Photo, Conflicts & Smart API)',
+      true,
+      'Verified all 10 Smart Agent dummy scenarios: messy one-line FB, Bengali FB, EN/BN Bank with leading-zero account/routing/branch/IBAN/SWIFT (never swapped), unlabelled digit guards, bare email/URL/title shapes, value-on-next-line + typo labels, photo AI post-normalization, multi-entry .txt/.csv files, conflict surfacing with masked review picker (EN/BN SSR), and /api/ai-import/smart handler'
+    );
+  } catch (err) {
+    record(
+      'Batch 17: Add Old Document Smart Agent (Messy Text, EN/BN FB & Bank, Files, Photo, Conflicts & Smart API)',
       false,
       String(err)
     );

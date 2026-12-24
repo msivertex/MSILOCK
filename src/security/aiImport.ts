@@ -13,11 +13,27 @@ import {
   ALLOWED_AI_IMAGE_EXTENSIONS,
   ALLOWED_AI_IMAGE_MIMES,
   ALLOWED_AI_TEXT_EXTENSIONS,
+  applySmartFieldValue,
+  extractFacebookSignal,
+  isClearPhoneShape,
   MAX_AI_IMPORT_CANDIDATES,
   MAX_AI_IMPORT_FILE_BYTES,
   MAX_AI_IMPORT_IMAGE_BYTES,
   MAX_AI_IMPORT_TEXT_CHARS,
+  normalizeRawAiImportItem,
+  parseDanglingLabelLine,
+  parseLabelledCredentialLine,
+  parseSmartLabelledLine,
   sanitizeAiImportUrl,
+  setFieldWithConflict,
+  SMART_EMAIL_SHAPE_REGEX,
+  SMART_URL_SHAPE_REGEX,
+  splitMessyInlineSegments,
+  stripLeadingFieldLabel,
+  stripLeadingListPrefix,
+  type AiConflictField,
+  type AiFieldConfidence,
+  type AiFieldConflict,
   type RawAiImportItem,
 } from './aiImportShared';
 
@@ -25,11 +41,21 @@ export {
   ALLOWED_AI_IMAGE_EXTENSIONS,
   ALLOWED_AI_IMAGE_MIMES,
   ALLOWED_AI_TEXT_EXTENSIONS,
+  extractFacebookSignal,
   MAX_AI_IMPORT_CANDIDATES,
   MAX_AI_IMPORT_FILE_BYTES,
   MAX_AI_IMPORT_IMAGE_BYTES,
   MAX_AI_IMPORT_TEXT_CHARS,
+  normalizeRawAiImportItem,
+  parseDanglingLabelLine,
+  parseLabelledCredentialLine,
+  parseSmartLabelledLine,
   sanitizeAiImportUrl,
+  splitMessyInlineSegments,
+  stripLeadingFieldLabel,
+  type AiConflictField,
+  type AiFieldConfidence,
+  type AiFieldConflict,
   type RawAiImportItem,
 };
 
@@ -49,7 +75,10 @@ export type AiUncertaintyReason =
   | 'missing_title'
   | 'missing_secret_and_identity'
   | 'low_confidence_category'
-  | 'inferred_from_unstructured_line';
+  | 'inferred_from_unstructured_line'
+  | 'conflicting_values'
+  | 'unlabelled_routing_guess'
+  | 'unlabelled_ambiguous_number';
 
 export interface AiImportCapability {
   geminiConfigured: boolean;
@@ -70,13 +99,16 @@ export interface AiImportCandidate {
   duplicateReasons: AiDuplicateReason[];
   isUncertain: boolean;
   uncertaintyReasons: AiUncertaintyReason[];
+  fieldConfidence?: Partial<Record<string, AiFieldConfidence>>;
+  fieldConflicts: AiFieldConflict[];
+  hasConflicts: boolean;
   sourceIndex: number;
 }
 
 export interface AiImportExtractionResult {
   ok: true;
   sourceKind: 'paste' | 'file' | 'photo';
-  engine: 'local_fallback' | 'gemini_vision';
+  engine: 'local_fallback' | 'gemini_vision' | 'gemini_smart';
   detectedFormat: 'json' | 'csv' | 'text' | 'photo';
   candidates: AiImportCandidate[];
   duplicateCount: number;
@@ -92,8 +124,8 @@ export interface AiImportExtractionError {
 export type AiImportParseOutcome = AiImportExtractionResult | AiImportExtractionError;
 
 /**
- * Returns client-known AI Import capability defaults.
- * Photo extraction uses server-side POST /api/ai-import/photo (server credentials stay server-only).
+ * Returns client-known Add Old Document capability defaults.
+ * Photo extraction and optional smart text refinement use server-side `/api/ai-import/*`.
  */
 export function getAiImportCapability(): AiImportCapability {
   return {
@@ -174,8 +206,6 @@ function generateVaultEntryId(): string {
   return `entry-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-
-
 function normalizeHost(rawUrl: string | undefined): string {
   const safe = sanitizeAiImportUrl(rawUrl);
   if (!safe) return '';
@@ -201,13 +231,13 @@ function getCandidateIdentity(fields: VaultEntryFields): string {
 }
 
 const SOCIAL_PLATFORM_MATCHERS: readonly { name: string; keywords: readonly string[] }[] = [
-  { name: 'Facebook', keywords: ['facebook', 'fb.com', 'ফেসবুক'] },
+  { name: 'Facebook', keywords: ['facebook', 'fb.com', 'fb.me', 'ফেসবুক'] },
   { name: 'Instagram', keywords: ['instagram', 'insta', 'ইনস্টাগ্রাম'] },
   { name: 'X (Twitter)', keywords: ['twitter', 'x.com', 'টুইটার'] },
   { name: 'LinkedIn', keywords: ['linkedin', 'লিংকডইন'] },
   { name: 'YouTube', keywords: ['youtube', 'youtu.be', 'ইউটিউব'] },
   { name: 'TikTok', keywords: ['tiktok', 'টিকটক'] },
-  { name: 'WhatsApp', keywords: ['whatsapp', 'হোয়াটসঅ্যাপ'] },
+  { name: 'WhatsApp', keywords: ['whatsapp', 'হোয়াটসঅ্যাপ', 'হোয়াটসঅ্যাপ'] },
   { name: 'Telegram', keywords: ['telegram', 't.me', 'টেলিগ্রাম'] },
   { name: 'Discord', keywords: ['discord', 'ডিসকর্ড'] },
   { name: 'GitHub', keywords: ['github', 'গিটহাব'] },
@@ -228,9 +258,9 @@ const EMAIL_PROVIDER_MATCHERS: readonly { name: string; keywords: readonly strin
 ];
 
 function detectSocialPlatform(haystack: string): string | undefined {
-  const lower = haystack.toLowerCase();
+  const lower = haystack.normalize('NFC').toLowerCase();
   for (const item of SOCIAL_PLATFORM_MATCHERS) {
-    if (item.keywords.some((kw) => lower.includes(kw))) {
+    if (item.keywords.some((kw) => lower.includes(kw.normalize('NFC').toLowerCase()))) {
       return item.name;
     }
   }
@@ -268,22 +298,25 @@ function resolveCategory(
     if (/(email|mail|ইমেইল)/i.test(explicit)) return { categoryId: 'email', confident: true };
     if (/(bank|card|finance|ব্যাংক)/i.test(explicit)) return { categoryId: 'bank', confident: true };
     if (/(code|api|token|dev|কোড)/i.test(explicit)) return { categoryId: 'code', confident: true };
-    if (/(diary|journal|ডায়েরি)/i.test(explicit)) return { categoryId: 'diary', confident: true };
+    if (/(diary|journal|ডায়েরি|ডায়েরি)/i.test(explicit)) return { categoryId: 'diary', confident: true };
     if (/(note|নোট)/i.test(explicit)) return { categoryId: 'note', confident: true };
   }
 
   const safeWebsite = sanitizeAiImportUrl(raw.website);
   const combined = `${raw.title ?? ''} ${raw.platform ?? ''} ${raw.provider ?? ''} ${safeWebsite ?? ''} ${raw.bankName ?? ''} ${raw.content ?? ''}`;
-  const lower = combined.toLowerCase();
+  const lower = combined.normalize('NFC').toLowerCase();
 
   // Bank signals
   if (
     raw.bankName ||
     raw.accountNumber ||
+    raw.routingNumber ||
+    raw.iban ||
+    raw.swiftBic ||
     raw.cardNumber ||
     raw.routingOrBranch ||
     raw.pinOrPassword ||
-    /\b(bank|visa|mastercard|debit|credit card|iban|swift|routing|atm|bkash|nagad|rocket|ব্যাংক|একাউন্ট|অ্যাকাউন্ট|কার্ড)\b/i.test(
+    /\b(bank|visa|mastercard|debit|credit card|iban|swift|routing|atm|bkash|nagad|rocket)\b|(?:ব্যাংক|একাউন্ট|অ্যাকাউন্ট|রাউটিং|কার্ড)/i.test(
       lower
     )
   ) {
@@ -301,28 +334,30 @@ function resolveCategory(
     return { categoryId: 'code', confident: true };
   }
 
-  // Social Media signals
+  // Social Media signals (including Facebook / ফেসবুক)
   const socialMatch = detectSocialPlatform(combined);
   if (socialMatch || raw.platform) {
     return { categoryId: 'social', confident: true };
   }
 
   // Email signals
-  const emailProvider = detectEmailProvider(`${raw.title ?? ''} ${raw.provider ?? ''} ${raw.email ?? ''} ${safeWebsite ?? ''}`);
+  const emailProvider = detectEmailProvider(
+    `${raw.title ?? ''} ${raw.provider ?? ''} ${raw.email ?? ''} ${safeWebsite ?? ''}`
+  );
   if (
     raw.provider ||
     (emailProvider && !safeWebsite) ||
-    (/\b(email|inbox|webmail|mail account|ইমেইল)\b/i.test(lower) && Boolean(raw.email))
+    (/\b(email|inbox|webmail|mail account)\b|ইমেইল/i.test(lower) && Boolean(raw.email))
   ) {
     return { categoryId: 'email', confident: true };
   }
 
   // Diary signals
-  if (raw.entryDate || raw.mood || /\b(diary|journal|reflection|ডায়েরি)\b/i.test(lower)) {
+  if (raw.entryDate || raw.mood || /\b(diary|journal|reflection)\b|ডায়েরি|ডায়েরি/i.test(lower)) {
     return { categoryId: 'diary', confident: true };
   }
 
-  // Generic login with safe website + password -> social/login
+  // Generic login with safe website + password/identity -> social/login
   if (safeWebsite && (raw.password || raw.username || raw.email)) {
     return { categoryId: 'social', confident: false };
   }
@@ -336,12 +371,13 @@ function resolveCategory(
 }
 
 function buildCandidateFromRaw(
-  raw: RawExtractedItem,
+  rawInput: RawExtractedItem,
   sourceIndex: number,
   existingEntries: VaultEntry[],
   customCategories: CustomCategory[],
   seenSignatures: Set<string>
 ): AiImportCandidate | null {
+  const raw = normalizeRawAiImportItem(rawInput);
   const { categoryId, customCategoryId, confident } = resolveCategory(raw, customCategories);
 
   const safeWebsite = sanitizeAiImportUrl(raw.website);
@@ -361,14 +397,22 @@ function buildCandidateFromRaw(
   if (raw.email?.trim()) fields.email = raw.email.trim();
   if (raw.phoneNumber?.trim()) fields.phoneNumber = raw.phoneNumber.trim();
   if (raw.recoveryInfo?.trim()) fields.recoveryInfo = raw.recoveryInfo.trim();
-  if (safeWebsite) fields.website = safeWebsite;
+  if (safeWebsite) {
+    fields.website = safeWebsite;
+  } else if (detectedPlatform === 'Facebook') {
+    fields.website = 'https://facebook.com/';
+  }
 
   if (categoryId === 'bank') {
     if (raw.bankName?.trim()) fields.bankName = raw.bankName.trim();
-    if (raw.accountHolder?.trim()) fields.accountHolder = raw.accountHolder.trim();
+    const holder = raw.accountHolder?.trim() || raw.name?.trim();
+    if (holder) fields.accountHolder = holder;
     if (raw.accountNumber?.trim()) fields.accountNumber = raw.accountNumber.trim();
-    if (raw.cardNumber?.trim()) fields.cardNumber = raw.cardNumber.trim();
+    if (raw.routingNumber?.trim()) fields.routingNumber = raw.routingNumber.trim();
     if (raw.routingOrBranch?.trim()) fields.routingOrBranch = raw.routingOrBranch.trim();
+    if (raw.iban?.trim()) fields.iban = raw.iban.trim();
+    if (raw.swiftBic?.trim()) fields.swiftBic = raw.swiftBic.trim();
+    if (raw.cardNumber?.trim()) fields.cardNumber = raw.cardNumber.trim();
     const bankSecret = raw.pinOrPassword?.trim() || raw.password?.trim();
     if (bankSecret) fields.pinOrPassword = bankSecret;
   } else if (categoryId === 'code') {
@@ -386,10 +430,16 @@ function buildCandidateFromRaw(
 
   // Derive title strictly from present data (never invent fake credentials)
   let title = (raw.title ?? '').trim();
+  if (categoryId === 'bank' && !title && fields.bankName) {
+    title = fields.bankName;
+  }
+  if (!title && categoryId !== 'bank' && raw.name?.trim()) {
+    title = raw.name.trim();
+  }
   let titleMissing = false;
   if (!title) {
     titleMissing = true;
-    const host = normalizeHost(safeWebsite);
+    const host = normalizeHost(fields.website);
     title =
       fields.bankName ||
       fields.platform ||
@@ -469,6 +519,29 @@ function buildCandidateFromRaw(
     uncertaintyReasons.push('inferred_from_unstructured_line');
   }
 
+  const fieldConflicts: AiFieldConflict[] = (raw.fieldConflicts ?? []).filter(
+    (c) => c.values.length >= 2
+  );
+  if (fieldConflicts.length > 0 && !uncertaintyReasons.includes('conflicting_values')) {
+    uncertaintyReasons.push('conflicting_values');
+  }
+
+  for (const extra of raw.extraUncertaintyReasons ?? []) {
+    if (
+      (extra === 'conflicting_values' ||
+        extra === 'unlabelled_routing_guess' ||
+        extra === 'unlabelled_ambiguous_number') &&
+      !uncertaintyReasons.includes(extra)
+    ) {
+      uncertaintyReasons.push(extra);
+    }
+  }
+
+  const hasLowConfidenceField = Boolean(
+    raw.fieldConfidence &&
+      Object.values(raw.fieldConfidence).some((level) => level === 'low')
+  );
+
   return {
     id: generateCandidateId(sourceIndex),
     included: true,
@@ -479,8 +552,11 @@ function buildCandidateFromRaw(
     content,
     isDuplicate: duplicateReasons.length > 0,
     duplicateReasons,
-    isUncertain: uncertaintyReasons.length > 0,
+    isUncertain: uncertaintyReasons.length > 0 || hasLowConfidenceField,
     uncertaintyReasons,
+    fieldConfidence: raw.fieldConfidence,
+    fieldConflicts,
+    hasConflicts: fieldConflicts.length > 0,
     sourceIndex,
   };
 }
@@ -488,10 +564,10 @@ function buildCandidateFromRaw(
 function readStringKey(obj: Record<string, unknown>, keys: readonly string[]): string | undefined {
   const lowerMap = new Map<string, unknown>();
   for (const [k, v] of Object.entries(obj)) {
-    lowerMap.set(k.trim().toLowerCase(), v);
+    lowerMap.set(k.trim().normalize('NFC').toLowerCase(), v);
   }
   for (const key of keys) {
-    const val = lowerMap.get(key.toLowerCase());
+    const val = lowerMap.get(key.normalize('NFC').toLowerCase());
     if (typeof val === 'string' && val.trim().length > 0) {
       return val.trim();
     }
@@ -510,27 +586,121 @@ function extractRawFromObject(obj: Record<string, unknown>): RawExtractedItem {
   const merged: Record<string, unknown> = { ...nestedFields, ...obj };
 
   return {
-    explicitCategory: readStringKey(merged, ['category', 'categoryId', 'type', 'folder']),
-    title: readStringKey(merged, ['title', 'name', 'label', 'service', 'site', 'accountName']),
-    platform: readStringKey(merged, ['platform', 'app', 'social']),
-    provider: readStringKey(merged, ['provider', 'mailProvider']),
-    username: readStringKey(merged, ['username', 'user', 'login', 'handle', 'userName']),
-    email: readStringKey(merged, ['email', 'mail', 'emailAddress', 'e-mail']),
-    password: readStringKey(merged, ['password', 'pass', 'pwd', 'passphrase']),
-    website: readStringKey(merged, ['website', 'url', 'uri', 'link', 'domain', 'origin']),
-    phoneNumber: readStringKey(merged, ['phone', 'phoneNumber', 'mobile', 'tel']),
-    recoveryInfo: readStringKey(merged, ['recovery', 'recoveryInfo', 'backupEmail']),
-    bankName: readStringKey(merged, ['bank', 'bankName', 'institution']),
-    accountHolder: readStringKey(merged, ['accountHolder', 'holder', 'owner']),
-    accountNumber: readStringKey(merged, ['accountNumber', 'account', 'iban', 'acct']),
-    cardNumber: readStringKey(merged, ['cardNumber', 'card']),
-    routingOrBranch: readStringKey(merged, ['routing', 'branch', 'routingOrBranch', 'swift']),
-    pinOrPassword: readStringKey(merged, ['pin', 'pinOrPassword', 'passcode']),
+    explicitCategory: readStringKey(merged, ['category', 'categoryId', 'type', 'folder', 'ক্যাটাগরি']),
+    title: readStringKey(merged, ['title', 'label', 'service', 'site', 'accountName', 'শিরোনাম']),
+    name: readStringKey(merged, ['name', 'fullName', 'personName', 'নাম']),
+    platform: readStringKey(merged, ['platform', 'app', 'social', 'প্ল্যাটফর্ম']),
+    provider: readStringKey(merged, ['provider', 'mailProvider', 'প্রোভাইডার']),
+    username: readStringKey(merged, [
+      'username',
+      'user',
+      'usrname',
+      'user name',
+      'login',
+      'handle',
+      'userName',
+      'ইউজারনেম',
+    ]),
+    email: readStringKey(merged, [
+      'email',
+      'emial',
+      'mail',
+      'emailAddress',
+      'email address',
+      'e-mail',
+      'ইমেইল',
+      'ই-মেইল',
+    ]),
+    password: readStringKey(merged, [
+      'password',
+      'passwrod',
+      'pasword',
+      'pass',
+      'pwd',
+      'passphrase',
+      'পাসওয়ার্ড',
+      'পাসওয়ার্ড',
+      'পাস',
+    ]),
+    website: readStringKey(merged, [
+      'website',
+      'url',
+      'uri',
+      'link',
+      'domain',
+      'origin',
+      'ওয়েবসাইট',
+      'ওয়েবসাইট',
+    ]),
+    phoneNumber: readStringKey(merged, [
+      'phone',
+      'phoneNumber',
+      'phone number',
+      'mobile',
+      'tel',
+      'ফোন',
+      'মোবাইল',
+    ]),
+    recoveryInfo: readStringKey(merged, ['recovery', 'recoveryInfo', 'backupEmail', 'রিকভারি']),
+    bankName: readStringKey(merged, ['bank', 'bankName', 'bank name', 'institution', 'ব্যাংক']),
+    accountHolder: readStringKey(merged, [
+      'accountHolder',
+      'account holder',
+      'holder',
+      'owner',
+      'অ্যাকাউন্ট হোল্ডার',
+    ]),
+    accountNumber: readStringKey(merged, [
+      'accountNumber',
+      'account number',
+      'account no',
+      'account',
+      'acct',
+      'অ্যাকাউন্ট নম্বর',
+      'অ্যাকাউন্ট',
+    ]),
+    cardNumber: readStringKey(merged, ['cardNumber', 'card number', 'card', 'কার্ড নম্বর', 'কার্ড']),
+    routingNumber: readStringKey(merged, [
+      'routingNumber',
+      'routing number',
+      'routing no',
+      'routing',
+      'aba',
+      'রাউটিং নম্বর',
+      'রাউটিং',
+    ]),
+    routingOrBranch: readStringKey(merged, [
+      'branch',
+      'branchName',
+      'branch name',
+      'routingOrBranch',
+      'ব্রাঞ্চ',
+      'শাখা',
+    ]),
+    iban: readStringKey(merged, ['iban', 'আইবিএএন']),
+    swiftBic: readStringKey(merged, ['swift', 'bic', 'swiftBic', 'swift/bic', 'swift code', 'সুইফট']),
+    pinOrPassword: readStringKey(merged, ['pin', 'pinOrPassword', 'passcode', 'পিন']),
     codeLanguage: readStringKey(merged, ['codeLanguage', 'language', 'lang']),
-    secretValue: readStringKey(merged, ['secret', 'secretValue', 'token', 'apiKey', 'api_key', 'key']),
-    entryDate: readStringKey(merged, ['entryDate', 'date']),
-    mood: readStringKey(merged, ['mood']),
-    content: readStringKey(merged, ['notes', 'note', 'content', 'memo', 'description', 'comments', 'body']),
+    secretValue: readStringKey(merged, [
+      'secret',
+      'secretValue',
+      'token',
+      'apiKey',
+      'api_key',
+      'key',
+    ]),
+    entryDate: readStringKey(merged, ['entryDate', 'date', 'তারিখ']),
+    mood: readStringKey(merged, ['mood', 'অনুভূতি']),
+    content: readStringKey(merged, [
+      'notes',
+      'note',
+      'content',
+      'memo',
+      'description',
+      'comments',
+      'body',
+      'নোট',
+    ]),
   };
 }
 
@@ -546,9 +716,15 @@ function tryParseJson(cleaned: string): RawExtractedItem[] | null {
       items = parsed;
     } else if (parsed && typeof parsed === 'object') {
       const record = parsed as Record<string, unknown>;
-      const listKey = ['entries', 'notes', 'items', 'logins', 'passwords', 'accounts', 'records'].find(
-        (k) => Array.isArray(record[k])
-      );
+      const listKey = [
+        'entries',
+        'notes',
+        'items',
+        'logins',
+        'passwords',
+        'accounts',
+        'records',
+      ].find((k) => Array.isArray(record[k]));
       if (listKey) {
         items = record[listKey] as unknown[];
       } else {
@@ -556,7 +732,9 @@ function tryParseJson(cleaned: string): RawExtractedItem[] | null {
       }
     }
     return items
-      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+      .filter((item): item is Record<string, unknown> =>
+        Boolean(item && typeof item === 'object' && !Array.isArray(item))
+      )
       .map(extractRawFromObject);
   } catch {
     return null;
@@ -569,22 +747,43 @@ const CSV_HEADER_HINTS = [
   'url',
   'website',
   'username',
+  'usrname',
   'email',
+  'emial',
   'password',
+  'passwrod',
+  'pasword',
   'notes',
+  'note',
   'category',
   'bank',
   'account',
+  'routing',
+  'branch',
+  'iban',
+  'swift',
+  'phone',
   'login',
   'site',
 ];
 
 function looksLikeCsv(text: string, forceCsv: boolean): boolean {
-  const firstLine = text.split(/\r?\n/).find((l) => l.trim().length > 0) ?? '';
+  const nonEmptyLines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const firstLine = nonEmptyLines[0] ?? '';
   if (!firstLine) return false;
+  if (forceCsv) {
+    return firstLine.includes(',') || firstLine.includes('\t') || firstLine.includes(';');
+  }
+  // Never confuse a single messy comma-separated sentence like
+  // "facebook dummy.fb.user, Email - dummy@example.com, Password: ..." with a CSV table!
+  if (nonEmptyLines.length < 2) return false;
   const hasDelim = firstLine.includes(',') || firstLine.includes('\t') || firstLine.includes(';');
   if (!hasDelim) return false;
-  if (forceCsv) return true;
+  // If the first line already contains key:value or key - value pairs, it's messy text, not CSV headers
+  const firstLineParts = firstLine.split(/[,;\t]/).map((p) => p.trim());
+  if (firstLineParts.some((p) => /[:=\u2013\u2014]|\s-\s/.test(p))) {
+    return false;
+  }
   const lower = firstLine.toLowerCase();
   const hits = CSV_HEADER_HINTS.filter((h) => lower.includes(h)).length;
   return hits >= 2;
@@ -612,135 +811,103 @@ function tryParseCsv(text: string): RawExtractedItem[] | null {
 }
 
 const KEY_VALUE_REGEX = /^([^:=\n]{1,40}?)\s*[:=]\s*(.+)$/;
-const EMAIL_REGEX = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i;
-const URL_REGEX = /\bhttps?:\/\/[^\s|]+/i;
+const KEY_VALUE_DASH_REGEX = /^([^:=\-\u2013\u2014\n]{1,40}?)\s*[:=\-\u2013\u2014]\s*(.+)$/;
+const BANK_SEGMENT_HINT_REGEX = /(?:^|\s)(?:bank|ব্যাংক)(?:\s|$|[.,])/i;
 
-function assignKeyValue(target: RawExtractedItem, rawKey: string, rawVal: string): boolean {
-  const k = rawKey.trim().toLowerCase();
-  const v = rawVal.trim();
-  if (!v) return false;
+function hasAnyCoreSignal(raw: RawExtractedItem): boolean {
+  return Boolean(
+    raw.email ||
+      raw.username ||
+      raw.password ||
+      raw.pinOrPassword ||
+      raw.accountNumber ||
+      raw.routingNumber ||
+      raw.secretValue
+  );
+}
 
-  if (/^(category|type|folder|ক্যাটাগরি)$/i.test(k)) {
-    target.explicitCategory = v;
-    return true;
-  }
-  if (/^(title|name|service|site|account\s*name|শিরোনাম|নাম|সাইট)$/i.test(k)) {
-    target.title = target.title || v;
-    return true;
-  }
-  if (/^(platform|app|social|প্ল্যাটফর্ম)$/i.test(k)) {
-    target.platform = v;
-    if (!target.title) target.title = v;
-    return true;
-  }
-  if (/^(provider|mail\s*provider|প্রোভাইডার)$/i.test(k)) {
-    target.provider = v;
-    return true;
-  }
-  if (/^(email|e-mail|mail|email\s*address|ইমেইল)$/i.test(k)) {
-    target.email = v;
-    return true;
-  }
-  if (/^(username|user|user\s*name|login|handle|id|ইউজারনেম)$/i.test(k)) {
-    target.username = v;
-    return true;
-  }
-  if (/^(password|pass|pwd|passphrase|পাসওয়ার্ড|পাসওয়ার্ড)$/i.test(k)) {
-    target.password = v;
-    return true;
-  }
-  if (/^(pin|atm\s*pin|passcode|পিন)$/i.test(k)) {
-    target.pinOrPassword = v;
-    return true;
-  }
-  if (/^(url|website|link|uri|web|domain|ওয়েবসাইট|লিংক)$/i.test(k)) {
-    target.website = v;
-    return true;
-  }
-  if (/^(phone|mobile|phone\s*number|tel|ফোন|মোবাইল)$/i.test(k)) {
-    target.phoneNumber = v;
-    return true;
-  }
-  if (/^(recovery|recovery\s*info|backup\s*email|রিকভারি)$/i.test(k)) {
-    target.recoveryInfo = v;
-    return true;
-  }
-  if (/^(bank|bank\s*name|ব্যাংক)$/i.test(k)) {
-    target.bankName = v;
-    if (!target.title) target.title = v;
-    return true;
-  }
-  if (/^(account\s*holder|holder|owner)$/i.test(k)) {
-    target.accountHolder = v;
-    return true;
-  }
-  if (/^(account|account\s*number|account\s*no|acct|iban|একাউন্ট|অ্যাকাউন্ট)$/i.test(k)) {
-    target.accountNumber = v;
-    return true;
-  }
-  if (/^(card|card\s*number|card\s*no|কার্ড)$/i.test(k)) {
-    target.cardNumber = v;
-    return true;
-  }
-  if (/^(routing|branch|swift|routing\s*number|ব্রাঞ্চ)$/i.test(k)) {
-    target.routingOrBranch = v;
-    return true;
-  }
-  if (/^(token|api\s*key|api_key|secret|secret\s*key|access\s*token|key|টোকেন|কী)$/i.test(k)) {
-    target.secretValue = v;
-    if (!target.title) target.title = rawKey.trim();
-    return true;
-  }
-  if (/^(language|code\s*language|lang)$/i.test(k)) {
-    target.codeLanguage = v;
-    return true;
-  }
-  if (/^(date|entry\s*date|তারিখ)$/i.test(k)) {
-    target.entryDate = v;
-    return true;
-  }
-  if (/^(mood|অনুভূতি)$/i.test(k)) {
-    target.mood = v;
-    return true;
-  }
-  if (/^(note|notes|memo|comment|comments|description|নোট|মন্তব্য)$/i.test(k)) {
-    target.content = target.content ? `${target.content}\n${v}` : v;
-    return true;
-  }
-  return false;
+function hasAnyContent(raw: RawExtractedItem): boolean {
+  return Boolean(
+    raw.title ||
+      raw.name ||
+      raw.platform ||
+      raw.bankName ||
+      raw.email ||
+      raw.username ||
+      raw.password ||
+      raw.accountNumber ||
+      raw.routingNumber ||
+      raw.routingOrBranch ||
+      raw.iban ||
+      raw.swiftBic ||
+      raw.cardNumber ||
+      raw.pinOrPassword ||
+      raw.phoneNumber ||
+      raw.website ||
+      raw.secretValue ||
+      raw.content
+  );
+}
+
+function isBankishItem(raw: RawExtractedItem): boolean {
+  return Boolean(
+    raw.explicitCategory?.toLowerCase() === 'bank' ||
+      raw.bankName ||
+      raw.accountNumber ||
+      raw.routingNumber ||
+      raw.routingOrBranch ||
+      raw.iban ||
+      raw.swiftBic ||
+      raw.cardNumber ||
+      raw.pinOrPassword ||
+      (raw.title && BANK_SEGMENT_HINT_REGEX.test(raw.title))
+  );
 }
 
 function parseFreeformText(cleaned: string): RawExtractedItem[] {
-  const blocks = cleaned
+  const topBlocks = cleaned
     .split(/\r?\n\s*(?:[-=]{3,}\s*\r?\n|\r?\n)+/)
     .map((b) => b.trim())
     .filter((b) => b.length > 0);
 
   const items: RawExtractedItem[] = [];
 
-  for (const block of blocks) {
-    const lines = block
+  for (const block of topBlocks) {
+    const rawLines = block
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter((l) => l.length > 0);
 
-    if (lines.length === 0) continue;
+    if (rawLines.length === 0) continue;
 
-    // Check if every line is a compact pipe-separated record: e.g. "Facebook | user@mail.com | pass123"
+    // Compact pipe-separated table rows: e.g. "Facebook | user@mail.com | pass123"
     const allPipeLines =
-      lines.length >= 1 && lines.every((line) => line.includes('|') && line.split('|').length >= 2);
+      rawLines.length >= 1 &&
+      rawLines.every((line) => line.includes('|') && line.split('|').length >= 2);
     if (allPipeLines) {
-      for (const line of lines) {
-        const parts = line.split('|').map((p) => p.trim()).filter(Boolean);
+      for (const line of rawLines) {
+        const parts = line
+          .split('|')
+          .map((p) => p.trim())
+          .filter(Boolean);
         const raw: RawExtractedItem = { unstructured: true };
         for (const part of parts) {
-          const kv = KEY_VALUE_REGEX.exec(part);
-          if (kv && assignKeyValue(raw, kv[1], kv[2])) {
+          const smart = parseSmartLabelledLine(part);
+          if (smart) {
+            if (smart.value) applySmartFieldValue(raw, smart.field, smart.value, 'high');
             continue;
           }
-          if (!raw.website && URL_REGEX.test(part)) {
+          const fb = extractFacebookSignal(part);
+          if (fb.matched) {
+            raw.platform = raw.platform || 'Facebook';
+            if (fb.website && !raw.website) raw.website = fb.website;
+            if (fb.username) setFieldWithConflict(raw, 'username', fb.username, 'high');
+            if (fb.email) setFieldWithConflict(raw, 'email', fb.email, 'high');
+            continue;
+          }
+          if (!raw.website && SMART_URL_SHAPE_REGEX.test(part)) {
             raw.website = part;
-          } else if (!raw.email && EMAIL_REGEX.test(part)) {
+          } else if (!raw.email && SMART_EMAIL_SHAPE_REGEX.test(part)) {
             raw.email = part;
           } else if (!raw.title) {
             raw.title = part;
@@ -757,69 +924,270 @@ function parseFreeformText(cleaned: string): RawExtractedItem[] {
       continue;
     }
 
-    // Standard multi-line key-value block (with optional heading line at the top)
-    const raw: RawExtractedItem = {};
-    let matchedKvCount = 0;
-    const leftoverLines: string[] = [];
+    // Smart multi-line / messy-line parser with automatic new-entry splitting
+    // when a second clear entry heading (Title/Platform/Bank/Facebook/heading-before-label) starts.
+    let raw: RawExtractedItem = {};
+    let matchedFieldCount = 0;
+    let leftoverLines: string[] = [];
+    let isFirstLineInEntry = true;
 
-    for (let idx = 0; idx < lines.length; idx += 1) {
-      const line = lines[idx];
-      const kv = KEY_VALUE_REGEX.exec(line);
-      if (kv) {
-        const keyPart = kv[1].trim();
-        const valPart = kv[2].trim();
-        // Handle "email@domain.com:password" or "ENV_KEY=secret"
-        if (EMAIL_REGEX.test(keyPart) && !valPart.includes(' ')) {
-          raw.email = keyPart;
-          raw.password = valPart;
-          matchedKvCount += 1;
-          continue;
+    const flushCurrentEntry = () => {
+      if (leftoverLines.length > 0) {
+        const joined = leftoverLines.join('\n');
+        raw.content = raw.content ? `${raw.content}\n${joined}` : joined;
+      }
+      if (matchedFieldCount === 0) {
+        raw.unstructured = true;
+      }
+      if (hasAnyContent(raw)) {
+        items.push(raw);
+      }
+      raw = {};
+      matchedFieldCount = 0;
+      leftoverLines = [];
+      isFirstLineInEntry = true;
+    };
+
+    for (let idx = 0; idx < rawLines.length; idx += 1) {
+      const line = rawLines[idx];
+      const cleanedLine = stripLeadingListPrefix(line);
+      if (!cleanedLine) continue;
+
+      // Check for a clear new-entry boundary inside a continuous non-blank-line block
+      if (hasAnyCoreSignal(raw)) {
+        const smartPeek = parseSmartLabelledLine(cleanedLine);
+        const fbPeek = extractFacebookSignal(cleanedLine);
+        const startsNewExplicitHeader =
+          (smartPeek &&
+            (smartPeek.field === 'title' ||
+              smartPeek.field === 'platform' ||
+              smartPeek.field === 'bankName' ||
+              smartPeek.field === 'facebook')) ||
+          (fbPeek.matched && (Boolean(raw.platform) || Boolean(raw.bankName) || Boolean(raw.title))) ||
+          (!smartPeek &&
+            !parseDanglingLabelLine(cleanedLine) &&
+            !SMART_EMAIL_SHAPE_REGEX.test(cleanedLine) &&
+            !SMART_URL_SHAPE_REGEX.test(cleanedLine) &&
+            idx + 1 < rawLines.length &&
+            (Boolean(parseSmartLabelledLine(rawLines[idx + 1])) ||
+              Boolean(parseDanglingLabelLine(rawLines[idx + 1])) ||
+              SMART_EMAIL_SHAPE_REGEX.test(rawLines[idx + 1])) &&
+            (BANK_SEGMENT_HINT_REGEX.test(cleanedLine) ||
+              (cleanedLine.length <= 48 &&
+                !isClearPhoneShape(cleanedLine) &&
+                !/^\d[\d\s-]+$/.test(cleanedLine) &&
+                Boolean(raw.password || raw.accountNumber))));
+
+        if (startsNewExplicitHeader) {
+          flushCurrentEntry();
         }
-        if (assignKeyValue(raw, keyPart, valPart)) {
-          matchedKvCount += 1;
-          continue;
-        }
-        if (/^[A-Z][A-Z0-9_]{2,}$/.test(keyPart)) {
-          raw.title = raw.title || keyPart;
-          raw.secretValue = valPart;
-          matchedKvCount += 1;
+      }
+
+      // Check for dangling label-only line whose value sits on the very next line (e.g. "Passwrod:\ndummyPass999")
+      const danglingField = parseDanglingLabelLine(cleanedLine);
+      if (danglingField && idx + 1 < rawLines.length) {
+        const nextLineRaw = rawLines[idx + 1];
+        const nextCleaned = stripLeadingListPrefix(nextLineRaw);
+        const nextIsLabel =
+          Boolean(parseSmartLabelledLine(nextCleaned)) ||
+          Boolean(parseDanglingLabelLine(nextCleaned));
+        // Don't treat a bare "Facebook" / "ফেসবুক" heading as a dangling label when next line is a label or email
+        const isBareFacebookHeading =
+          danglingField === 'facebook' &&
+          !/[:=\-\u2013\u2014]\s*$/.test(cleanedLine);
+
+        if (!isBareFacebookHeading && nextCleaned && !nextIsLabel) {
+          applySmartFieldValue(raw, danglingField, nextLineRaw.trim(), 'high');
+          matchedFieldCount += 1;
+          idx += 1;
+          isFirstLineInEntry = false;
           continue;
         }
       }
 
-      if (idx === 0 && lines.length > 1 && line.length <= 72 && !URL_REGEX.test(line)) {
-        raw.title = line.replace(/^#+\s*/, '').trim();
-      } else {
-        // Check if line contains standalone URL or email
-        const urlMatch = URL_REGEX.exec(line);
-        if (urlMatch && !raw.website && line.trim() === urlMatch[0]) {
-          raw.website = urlMatch[0];
+      // Split messy inline segments (e.g. "facebook dummy.fb.user, Email - ..., Password: ..., note")
+      const segments = splitMessyInlineSegments(line);
+      const lineHasMultipleSegments = segments.length > 1;
+
+      for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+        const seg = segments[segIdx];
+        const cleanedSeg = stripLeadingListPrefix(seg);
+        if (!cleanedSeg) continue;
+
+        // 1) Explicit smart labelled line (Password/Email/Username/Bank/Account/Routing/Branch/IBAN/SWIFT/Phone/Website/etc.)
+        const smartLabel = parseSmartLabelledLine(cleanedSeg);
+        if (smartLabel) {
+          if (smartLabel.field === 'notes') {
+            if (smartLabel.value) leftoverLines.push(smartLabel.value);
+          } else if (smartLabel.value) {
+            applySmartFieldValue(raw, smartLabel.field, smartLabel.value, 'high');
+          }
+          matchedFieldCount += 1;
           continue;
         }
-        const emailMatch = EMAIL_REGEX.exec(line);
-        if (emailMatch && !raw.email && line.trim() === emailMatch[0]) {
-          raw.email = emailMatch[0];
+
+        // 2) Facebook signal (bare heading "ফেসবুক", inline "facebook dummy.fb.user", or facebook.com URL)
+        const fbSig = extractFacebookSignal(cleanedSeg);
+        if (fbSig.matched) {
+          raw.platform = raw.platform || 'Facebook';
+          if (fbSig.website && !raw.website) raw.website = fbSig.website;
+          if (fbSig.username) setFieldWithConflict(raw, 'username', fbSig.username, 'high');
+          if (fbSig.email) setFieldWithConflict(raw, 'email', fbSig.email, 'high');
+          if (fbSig.phoneNumber) setFieldWithConflict(raw, 'phoneNumber', fbSig.phoneNumber, 'high');
+          matchedFieldCount += 1;
           continue;
         }
-        leftoverLines.push(line);
+
+        // 3) Compact `email@domain.com:password` or `ENV_KEY=secret`
+        const kv = KEY_VALUE_REGEX.exec(cleanedSeg);
+        if (kv) {
+          const keyPart = kv[1].trim();
+          const valPart = kv[2].trim();
+          if (SMART_EMAIL_SHAPE_REGEX.test(keyPart) && !valPart.includes(' ')) {
+            setFieldWithConflict(raw, 'email', keyPart, 'high');
+            setFieldWithConflict(raw, 'password', valPart, 'high');
+            matchedFieldCount += 1;
+            continue;
+          }
+          if (/^[A-Z][A-Z0-9_]{2,}$/.test(keyPart)) {
+            raw.title = raw.title || keyPart;
+            raw.secretValue = valPart;
+            matchedFieldCount += 1;
+            continue;
+          }
+        }
+
+        // 4) Standalone email shape anywhere
+        const emailMatch = SMART_EMAIL_SHAPE_REGEX.exec(cleanedSeg);
+        if (emailMatch && emailMatch[0] === cleanedSeg) {
+          setFieldWithConflict(raw, 'email', emailMatch[0], 'high');
+          matchedFieldCount += 1;
+          continue;
+        }
+
+        // 5) Standalone URL shape anywhere
+        const urlMatch = SMART_URL_SHAPE_REGEX.exec(cleanedSeg);
+        if (urlMatch && urlMatch[0] === cleanedSeg) {
+          const safeUrl = sanitizeAiImportUrl(urlMatch[0]);
+          if (safeUrl) {
+            const fbUrl = extractFacebookSignal(safeUrl);
+            if (fbUrl.matched) {
+              raw.platform = raw.platform || 'Facebook';
+              raw.website = raw.website || fbUrl.website;
+              if (fbUrl.username) setFieldWithConflict(raw, 'username', fbUrl.username, 'high');
+            } else if (!raw.website) {
+              raw.website = safeUrl;
+            }
+            matchedFieldCount += 1;
+            continue;
+          }
+        }
+
+        // 6) Standalone clear phone shape
+        if (isClearPhoneShape(cleanedSeg) && !raw.phoneNumber) {
+          setFieldWithConflict(raw, 'phoneNumber', cleanedSeg, 'medium');
+          matchedFieldCount += 1;
+          continue;
+        }
+
+        // 7) Bank name hint on a bare segment (e.g. "Dummy Bank" or "ডামি ব্যাংক")
+        if (
+          !raw.bankName &&
+          cleanedSeg.length <= 64 &&
+          BANK_SEGMENT_HINT_REGEX.test(cleanedSeg)
+        ) {
+          raw.bankName = cleanedSeg.replace(/^#+\s*/, '').trim();
+          if (!raw.title) raw.title = raw.bankName;
+          matchedFieldCount += 1;
+          continue;
+        }
+
+        // 8) Unlabelled 9-digit routing-shaped number ONLY in bank context -> suggest with low confidence
+        if (/^\d{9}$/.test(cleanedSeg) && isBankishItem(raw) && !raw.routingNumber) {
+          raw.routingNumber = cleanedSeg;
+          if (!raw.fieldConfidence) raw.fieldConfidence = {};
+          raw.fieldConfidence.routingNumber = 'low';
+          if (!raw.extraUncertaintyReasons) raw.extraUncertaintyReasons = [];
+          if (!raw.extraUncertaintyReasons.includes('unlabelled_routing_guess')) {
+            raw.extraUncertaintyReasons.push('unlabelled_routing_guess');
+          }
+          matchedFieldCount += 1;
+          continue;
+        }
+
+        // 9) Unlabelled long digit string -> do NOT silently guess account/routing/card/phone; leave in Notes & flag
+        const digitsOnly = cleanedSeg.replace(/[\s-]/g, '');
+        if (/^\d{8,24}$/.test(digitsOnly) && /^[\d\s-]+$/.test(cleanedSeg)) {
+          if (!raw.extraUncertaintyReasons) raw.extraUncertaintyReasons = [];
+          if (!raw.extraUncertaintyReasons.includes('unlabelled_ambiguous_number')) {
+            raw.extraUncertaintyReasons.push('unlabelled_ambiguous_number');
+          }
+          leftoverLines.push(seg);
+          continue;
+        }
+
+        // 10) Bare first line (not a value of another field) -> likely Title
+        if (
+          isFirstLineInEntry &&
+          segIdx === 0 &&
+          (rawLines.length > 1 || lineHasMultipleSegments) &&
+          cleanedSeg.length <= 72 &&
+          !raw.title &&
+          !SMART_URL_SHAPE_REGEX.test(cleanedSeg) &&
+          !SMART_EMAIL_SHAPE_REGEX.test(cleanedSeg)
+        ) {
+          raw.title = cleanedSeg.replace(/^#+\s*/, '').trim();
+          continue;
+        }
+
+        // 11) Dash-separated fallback for any generic key-value not already handled
+        const dashKv = KEY_VALUE_DASH_REGEX.exec(cleanedSeg);
+        if (dashKv) {
+          const parsedFallback = parseSmartLabelledLine(`${dashKv[1]}: ${dashKv[2]}`);
+          if (parsedFallback && parsedFallback.value) {
+            applySmartFieldValue(raw, parsedFallback.field, parsedFallback.value, 'high');
+            matchedFieldCount += 1;
+            continue;
+          }
+        }
+
+        // 12) Check for embedded email or URL inside a messy prose segment
+        let remaining = seg;
+        let extractedInline = false;
+        const inlineEmail = SMART_EMAIL_SHAPE_REGEX.exec(remaining);
+        if (inlineEmail && !raw.email) {
+          setFieldWithConflict(raw, 'email', inlineEmail[0], 'high');
+          remaining = remaining.replace(inlineEmail[0], ' ').replace(/\s+/g, ' ').trim();
+          matchedFieldCount += 1;
+          extractedInline = true;
+        }
+        const inlineUrl = SMART_URL_SHAPE_REGEX.exec(remaining);
+        if (inlineUrl && !raw.website) {
+          const safe = sanitizeAiImportUrl(inlineUrl[0]);
+          if (safe) {
+            raw.website = safe;
+            remaining = remaining.replace(inlineUrl[0], ' ').replace(/\s+/g, ' ').trim();
+            matchedFieldCount += 1;
+            extractedInline = true;
+          }
+        }
+
+        if (remaining && !/^[,;:\-\u2013\u2014|/\s]+$/.test(remaining)) {
+          leftoverLines.push(extractedInline ? remaining : seg);
+        }
       }
+
+      isFirstLineInEntry = false;
     }
 
-    if (leftoverLines.length > 0) {
-      const joined = leftoverLines.join('\n');
-      raw.content = raw.content ? `${raw.content}\n${joined}` : joined;
-    }
-    if (matchedKvCount === 0) {
-      raw.unstructured = true;
-    }
-    items.push(raw);
+    flushCurrentEntry();
   }
 
   return items;
 }
 
 /**
- * Deterministic, purely client-side fallback extractor for pasted text and
+ * Deterministic, purely client-side smart extractor for pasted text and
  * supported text/CSV/JSON files. Never sends data over the network, never logs
  * secrets, and never invents missing credentials.
  */
@@ -878,15 +1246,16 @@ export function extractAiImportCandidates(
 }
 
 /**
- * Converts sanitized raw items (from local parser or server-side Gemini vision)
- * into editable, duplicate-checked, uncertainty-flagged confirmation preview candidates.
+ * Converts sanitized raw items (from local parser, server-side Gemini photo vision,
+ * or Gemini smart text refinement) into editable, duplicate-checked, conflict-aware,
+ * uncertainty-flagged confirmation preview candidates.
  */
 export function buildCandidatesFromAiRawItems(
   rawItems: RawAiImportItem[],
   existingEntries: VaultEntry[],
   customCategories: CustomCategory[] = [],
   sourceKind: 'paste' | 'file' | 'photo' = 'photo',
-  engine: 'local_fallback' | 'gemini_vision' = 'gemini_vision',
+  engine: 'local_fallback' | 'gemini_vision' | 'gemini_smart' = 'gemini_vision',
   detectedFormat: 'json' | 'csv' | 'text' | 'photo' = 'photo',
   alreadyTruncated = false
 ): AiImportParseOutcome {
@@ -955,7 +1324,13 @@ export function buildVaultEntriesFromAiCandidates(
       ? cand.categoryId
       : 'note';
     const secret = getPrimarySecretFromFields(resolvedCatId, cleanFields);
-    const title = cand.title.trim() || cleanFields.platform || cleanFields.bankName || cleanFields.email || cleanFields.username || 'Imported Entry';
+    const title =
+      cand.title.trim() ||
+      cleanFields.platform ||
+      cleanFields.bankName ||
+      cleanFields.email ||
+      cleanFields.username ||
+      'Imported Entry';
 
     const entry: VaultEntry = {
       id: generateVaultEntryId(),

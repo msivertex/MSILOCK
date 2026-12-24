@@ -3,14 +3,18 @@ import {
   ALLOWED_AI_IMAGE_MIMES,
   MAX_AI_IMPORT_CANDIDATES,
   MAX_AI_IMPORT_IMAGE_BYTES,
+  MAX_AI_IMPORT_TEXT_CHARS,
+  normalizeRawAiImportItem,
   PHOTO_IMPORT_GEMINI_MODEL,
   sanitizeAiImportUrl,
+  type AiFieldConfidence,
   type RawAiImportItem,
 } from './photoImportShared.js';
 
 export { PHOTO_IMPORT_GEMINI_MODEL };
 
 const ALLOWED_CATEGORIES = new Set(['social', 'email', 'bank', 'code', 'diary', 'note']);
+const ALLOWED_CONFIDENCE = new Set<AiFieldConfidence>(['high', 'medium', 'low']);
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 10;
@@ -22,6 +26,7 @@ export type PhotoImportApiErrorCode =
   | 'invalid_request'
   | 'empty_file'
   | 'image_too_large'
+  | 'input_too_large'
   | 'unsupported_image_type'
   | 'rate_limited'
   | 'gemini_not_configured'
@@ -49,12 +54,22 @@ export interface PhotoImportPayload {
   fileName?: unknown;
 }
 
-const PHOTO_EXTRACTION_SCHEMA = {
+export interface SmartTextImportPayload {
+  text?: unknown;
+  sourceKind?: unknown;
+}
+
+const CONFIDENCE_LEVEL_SCHEMA = {
+  type: 'string',
+  enum: ['high', 'medium', 'low'],
+};
+
+const STRUCTURED_EXTRACTION_SCHEMA = {
   type: 'object',
   properties: {
     entries: {
       type: 'array',
-      description: 'List of vault entries clearly visible in the image.',
+      description: 'List of vault entries clearly present in the source.',
       items: {
         type: 'object',
         properties: {
@@ -63,29 +78,52 @@ const PHOTO_EXTRACTION_SCHEMA = {
             enum: ['social', 'email', 'bank', 'code', 'diary', 'note'],
             description: 'Best matching existing MSI LOCK category.',
           },
-          title: { type: 'string', description: 'Short entry title or service name visible in image.' },
-          platform: { type: 'string', description: 'Social platform name if visible.' },
-          provider: { type: 'string', description: 'Email provider name if visible.' },
-          username: { type: 'string', description: 'Username or login ID if visible.' },
-          email: { type: 'string', description: 'Email address if visible.' },
-          password: { type: 'string', description: 'Password ONLY if explicitly visible in the image.' },
-          website: { type: 'string', description: 'HTTP/HTTPS website URL if visible.' },
-          phoneNumber: { type: 'string', description: 'Phone number if visible.' },
-          recoveryInfo: { type: 'string', description: 'Recovery email/phone/info if visible.' },
-          bankName: { type: 'string', description: 'Bank or card institution name if visible.' },
-          accountHolder: { type: 'string', description: 'Account holder name if visible.' },
-          accountNumber: { type: 'string', description: 'Bank account number if visible.' },
-          cardNumber: { type: 'string', description: 'Card number if visible.' },
-          routingOrBranch: { type: 'string', description: 'Routing number, SWIFT, or branch if visible.' },
-          pinOrPassword: { type: 'string', description: 'Bank PIN or password ONLY if explicitly visible.' },
-          codeLanguage: { type: 'string', description: 'Programming language or token type if visible.' },
-          secretValue: { type: 'string', description: 'API key, token, or secret snippet ONLY if explicitly visible.' },
-          entryDate: { type: 'string', description: 'Diary date if visible.' },
-          mood: { type: 'string', description: 'Diary mood if visible.' },
-          notes: { type: 'string', description: 'Remaining visible note text or details.' },
+          title: { type: 'string', description: 'Short entry title, service, or site name.' },
+          name: { type: 'string', description: 'Person or account holder name if explicitly present.' },
+          platform: { type: 'string', description: 'Social platform name (e.g. Facebook) if present.' },
+          provider: { type: 'string', description: 'Email provider name if present.' },
+          username: { type: 'string', description: 'Username or handle ONLY (strip labels and URL prefixes).' },
+          email: { type: 'string', description: 'Email address ONLY if explicitly present.' },
+          password: { type: 'string', description: 'Exact password ONLY if explicitly present (preserve all symbols/separators).' },
+          website: { type: 'string', description: 'HTTP/HTTPS website URL if present.' },
+          phoneNumber: { type: 'string', description: 'Phone number if explicitly present.' },
+          recoveryInfo: { type: 'string', description: 'Recovery email/phone/info if present.' },
+          bankName: { type: 'string', description: 'Bank or card institution name if present.' },
+          accountHolder: { type: 'string', description: 'Bank account holder name if present.' },
+          accountNumber: { type: 'string', description: 'Exact bank account number (preserve leading zeros; never swap with routing).' },
+          routingNumber: { type: 'string', description: 'Exact bank routing number (preserve leading zeros; never swap with account).' },
+          routingOrBranch: { type: 'string', description: 'Bank branch name if present.' },
+          iban: { type: 'string', description: 'IBAN if explicitly present.' },
+          swiftBic: { type: 'string', description: 'SWIFT or BIC code if explicitly present.' },
+          cardNumber: { type: 'string', description: 'Card number if explicitly present.' },
+          pinOrPassword: { type: 'string', description: 'Bank PIN or password ONLY if explicitly present.' },
+          codeLanguage: { type: 'string', description: 'Programming language or token type if present.' },
+          secretValue: { type: 'string', description: 'API key, token, or secret snippet ONLY if explicitly present.' },
+          entryDate: { type: 'string', description: 'Diary date if present.' },
+          mood: { type: 'string', description: 'Diary mood if present.' },
+          notes: { type: 'string', description: 'ONLY genuinely unassigned leftover text; never duplicate placed fields.' },
           uncertain: {
             type: 'boolean',
-            description: 'True if handwriting/text is blurry, partial, or category is uncertain.',
+            description: 'True if text is blurry, ambiguous, partial, conflicting, or category/field placement is uncertain.',
+          },
+          fieldConfidence: {
+            type: 'object',
+            description: 'Per-field confidence level for extracted fields.',
+            properties: {
+              title: CONFIDENCE_LEVEL_SCHEMA,
+              category: CONFIDENCE_LEVEL_SCHEMA,
+              email: CONFIDENCE_LEVEL_SCHEMA,
+              username: CONFIDENCE_LEVEL_SCHEMA,
+              password: CONFIDENCE_LEVEL_SCHEMA,
+              website: CONFIDENCE_LEVEL_SCHEMA,
+              phoneNumber: CONFIDENCE_LEVEL_SCHEMA,
+              bankName: CONFIDENCE_LEVEL_SCHEMA,
+              accountHolder: CONFIDENCE_LEVEL_SCHEMA,
+              accountNumber: CONFIDENCE_LEVEL_SCHEMA,
+              routingNumber: CONFIDENCE_LEVEL_SCHEMA,
+              iban: CONFIDENCE_LEVEL_SCHEMA,
+              swiftBic: CONFIDENCE_LEVEL_SCHEMA,
+            },
           },
         },
         required: ['category'],
@@ -96,15 +134,31 @@ const PHOTO_EXTRACTION_SCHEMA = {
 };
 
 const PHOTO_EXTRACTION_SYSTEM_INSTRUCTION = [
-  'You are an OCR extraction engine for MSI LOCK, a personal password and encrypted note vault.',
+  'You are an accurate extraction engine for MSI LOCK, a personal password and encrypted note vault.',
   'Read the provided image (English, Bangla, or mixed) and extract ONLY entries whose text is clearly visible in the image.',
   'STRICT RULES:',
-  '1. NEVER invent, guess, autocomplete, or fabricate any password, PIN, username, email, account number, API key, or URL that is not visibly written in the image.',
-  '2. Omit any field that is not visibly present (do not write "N/A", "none", or placeholders).',
-  '3. Choose "category" strictly from: social, email, bank, code, diary, note.',
-  '4. Set "uncertain": true whenever text is blurry, ambiguous, partial, or the category is not obvious.',
-  '5. If the image contains no readable account/credential/note entries, return { "entries": [] }.',
-  '6. Return strictly valid JSON matching the provided schema.',
+  '1. NEVER invent, guess, autocomplete, correct, or fabricate any password, PIN, username, email, account number, routing number, IBAN, SWIFT, API key, or URL.',
+  '2. Copy values verbatim (preserve exact passwords including inner -, :, = and symbols; preserve exact leading zeros in account and routing numbers).',
+  '3. Never swap accountNumber and routingNumber: trust labels/context first; put branch name in routingOrBranch.',
+  '4. Choose "category" strictly from: social, email, bank, code, diary, note. Map Facebook/ফেসবুক accounts to category "social", platform "Facebook", website "https://facebook.com" (or detected profile URL), and handle only in "username".',
+  '5. Strip field labels and separators (e.g. "Password - ", "পাসওয়ার্ড: ", "Email - ", "Username: ", "Account Number - ", "Routing: ") so each field contains ONLY its value. Put ONLY genuinely unassigned leftover text in "notes" — never copy already-extracted values into "notes".',
+  '6. Omit any field that is not visibly present (do not write "N/A", "none", or placeholders).',
+  '7. Set "uncertain": true and mark fieldConfidence as "low" whenever handwriting/text is blurry, ambiguous, unlabelled numbers appear, or category is not obvious.',
+  '8. If the image contains no readable account/credential/note entries, return { "entries": [] }.',
+  '9. Return strictly valid JSON matching the provided schema.',
+].join('\n');
+
+const SMART_TEXT_SYSTEM_INSTRUCTION = [
+  'You are a careful structured field organizer for MSI LOCK, a personal password and encrypted note vault.',
+  'Organize the messy pasted/file text (English, Bangla, or mixed, including typos, missing separators, or next-line values) into vault entries.',
+  'STRICT RULES:',
+  '1. NEVER invent, alter, autocomplete, or "correct" any value. Copy passwords, emails, usernames, account numbers, routing numbers, IBANs, and SWIFT codes character-for-character (keep leading zeros and inner -, :, = symbols).',
+  '2. Strip field labels (including English/Bangla labels and typos like passwrod/emial/usrname/পাসওয়ার্ড/ইমেইল/অ্যাকাউন্ট/রাউটিং) so each field holds ONLY its value.',
+  '3. Never swap accountNumber and routingNumber. If a long digit string has no label or clear bank context, keep it in "notes" and set "uncertain": true.',
+  '4. Put ONLY genuinely unassigned leftover text in "notes". Never duplicate a value already placed in a field.',
+  '5. Split into multiple entries ONLY when distinct entries are clearly present.',
+  '6. Mark "uncertain": true and fieldConfidence "low" for any ambiguous placement.',
+  '7. Return strictly valid JSON matching the provided schema.',
 ].join('\n');
 
 export function checkPhotoImportRateLimit(
@@ -222,12 +276,38 @@ export function validatePhotoImportRequestPayload(payload: PhotoImportPayload):
   };
 }
 
+export function validateSmartTextRequestPayload(payload: SmartTextImportPayload):
+  | { ok: true; text: string }
+  | { ok: false; status: number; code: PhotoImportApiErrorCode } {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, status: 400, code: 'invalid_request' };
+  }
+  if (typeof payload.text !== 'string' || payload.text.trim().length === 0) {
+    return { ok: false, status: 400, code: 'empty_file' };
+  }
+  if (payload.text.length > MAX_AI_IMPORT_TEXT_CHARS) {
+    return { ok: false, status: 413, code: 'input_too_large' };
+  }
+  return { ok: true, text: payload.text.trim() };
+}
+
 function cleanOptionalField(value: unknown, maxLen: number): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   if (!trimmed) return undefined;
   if (/^(n\/a|none|null|undefined|-)$/i.test(trimmed)) return undefined;
   return trimmed.slice(0, maxLen);
+}
+
+function cleanFieldConfidence(raw: unknown): Partial<Record<string, AiFieldConfidence>> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Partial<Record<string, AiFieldConfidence>> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'string' && ALLOWED_CONFIDENCE.has(v as AiFieldConfidence)) {
+      out[k] = v as AiFieldConfidence;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function sanitizeGeminiPhotoExtractionOutput(rawJsonText: string): {
@@ -267,7 +347,7 @@ export function sanitizeGeminiPhotoExtractionOutput(rawJsonText: string): {
     const rec = item as Record<string, unknown>;
 
     const rawCat = typeof rec.category === 'string' ? rec.category.trim().toLowerCase() : '';
-    const validCat = ALLOWED_CATEGORIES.has(rawCat) ? rawCat : undefined;
+    const validCat = ALLOWED_CATEGORIES.has(rawCat) ? rawCat : rawCat ? 'note' : undefined;
     const safeWebsite = sanitizeAiImportUrl(
       typeof rec.website === 'string'
         ? rec.website
@@ -276,22 +356,26 @@ export function sanitizeGeminiPhotoExtractionOutput(rawJsonText: string): {
           : undefined
     );
 
-    const sanitized: RawAiImportItem = {
-      explicitCategory: validCat ?? 'note',
+    const sanitized: RawAiImportItem = normalizeRawAiImportItem({
+      explicitCategory: validCat,
       title: cleanOptionalField(rec.title, 160),
+      name: cleanOptionalField(rec.name, 160),
       platform: cleanOptionalField(rec.platform, 80),
       provider: cleanOptionalField(rec.provider, 80),
       username: cleanOptionalField(rec.username, 160),
       email: cleanOptionalField(rec.email, 254),
       password: cleanOptionalField(rec.password, 256),
       website: safeWebsite,
-      phoneNumber: cleanOptionalField(rec.phoneNumber, 64),
+      phoneNumber: cleanOptionalField(rec.phoneNumber ?? rec.phone, 64),
       recoveryInfo: cleanOptionalField(rec.recoveryInfo, 256),
       bankName: cleanOptionalField(rec.bankName, 160),
       accountHolder: cleanOptionalField(rec.accountHolder, 160),
       accountNumber: cleanOptionalField(rec.accountNumber, 128),
+      routingNumber: cleanOptionalField(rec.routingNumber, 64),
+      routingOrBranch: cleanOptionalField(rec.routingOrBranch ?? rec.branch, 160),
+      iban: cleanOptionalField(rec.iban, 64),
+      swiftBic: cleanOptionalField(rec.swiftBic ?? rec.swift, 64),
       cardNumber: cleanOptionalField(rec.cardNumber, 64),
-      routingOrBranch: cleanOptionalField(rec.routingOrBranch, 160),
       pinOrPassword: cleanOptionalField(rec.pinOrPassword, 128),
       codeLanguage: cleanOptionalField(rec.codeLanguage, 64),
       secretValue: cleanOptionalField(rec.secretValue, 1024),
@@ -299,10 +383,12 @@ export function sanitizeGeminiPhotoExtractionOutput(rawJsonText: string): {
       mood: cleanOptionalField(rec.mood, 64),
       content: cleanOptionalField(rec.notes ?? rec.content, 4000),
       unstructured: Boolean(rec.uncertain) || !validCat,
-    };
+      fieldConfidence: cleanFieldConfidence(rec.fieldConfidence),
+    });
 
     const hasContent = Boolean(
       sanitized.title ||
+        sanitized.name ||
         sanitized.platform ||
         sanitized.provider ||
         sanitized.username ||
@@ -311,7 +397,12 @@ export function sanitizeGeminiPhotoExtractionOutput(rawJsonText: string): {
         sanitized.website ||
         sanitized.phoneNumber ||
         sanitized.bankName ||
+        sanitized.accountHolder ||
         sanitized.accountNumber ||
+        sanitized.routingNumber ||
+        sanitized.routingOrBranch ||
+        sanitized.iban ||
+        sanitized.swiftBic ||
         sanitized.cardNumber ||
         sanitized.pinOrPassword ||
         sanitized.secretValue ||
@@ -420,13 +511,91 @@ export async function handlePhotoImportRequest(
         },
         {
           type: 'text',
-          text: 'Extract all clearly visible login, account, bank, code/token, diary, or note entries from this image into the JSON schema. Do not invent any missing fields.',
+          text: 'Extract all clearly visible login, account, bank, code/token, diary, or note entries from this image into the JSON schema. Copy values verbatim and do not invent missing fields.',
         },
       ],
       response_format: {
         type: 'text',
         mime_type: 'application/json',
-        schema: PHOTO_EXTRACTION_SCHEMA,
+        schema: STRUCTURED_EXTRACTION_SCHEMA,
+      },
+      generation_config: {
+        thinking_level: 'low',
+      },
+      store: false,
+    });
+
+    const rawText = interaction.output_text?.trim() ?? '';
+    const { entries, truncated } = sanitizeGeminiPhotoExtractionOutput(rawText);
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        model: PHOTO_IMPORT_GEMINI_MODEL,
+        entries,
+        truncated,
+      },
+    };
+  } catch (error) {
+    const classified = classifyGeminiPhotoError(error);
+    return { status: classified.status, body: { ok: false, code: classified.code } };
+  }
+}
+
+export interface HandleSmartTextImportOptions {
+  clientIp?: string;
+  apiKey?: string;
+  extractViaModel?: (text: string) => Promise<string>;
+}
+
+export async function handleSmartTextImportRequest(
+  payload: SmartTextImportPayload,
+  options: HandleSmartTextImportOptions = {}
+): Promise<{ status: number; body: PhotoImportApiResponse }> {
+  const clientIp = options.clientIp ?? 'local';
+  if (!checkPhotoImportRateLimit(clientIp)) {
+    return { status: 429, body: { ok: false, code: 'rate_limited' } };
+  }
+
+  const validation = validateSmartTextRequestPayload(payload);
+  if (!validation.ok) {
+    return { status: validation.status, body: { ok: false, code: validation.code } };
+  }
+
+  if (options.extractViaModel) {
+    try {
+      const rawJson = await options.extractViaModel(validation.text);
+      const { entries, truncated } = sanitizeGeminiPhotoExtractionOutput(rawJson);
+      return {
+        status: 200,
+        body: { ok: true, model: PHOTO_IMPORT_GEMINI_MODEL, entries, truncated },
+      };
+    } catch (error) {
+      const classified = classifyGeminiPhotoError(error);
+      return { status: classified.status, body: { ok: false, code: classified.code } };
+    }
+  }
+
+  const apiKey = (options.apiKey ?? process.env.GEMINI_API_KEY ?? '').trim();
+  if (!apiKey) {
+    return { status: 503, body: { ok: false, code: 'gemini_not_configured' } };
+  }
+
+  try {
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const interaction = await ai.interactions.create({
+      model: PHOTO_IMPORT_GEMINI_MODEL,
+      system_instruction: SMART_TEXT_SYSTEM_INSTRUCTION,
+      input: validation.text,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: STRUCTURED_EXTRACTION_SCHEMA,
       },
       generation_config: {
         thinking_level: 'low',

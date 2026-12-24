@@ -39,6 +39,7 @@ export default function handler(req: VercelStatusRequest, res: VercelStatusRespo
   sendJson(res, 200, {
     ok: true,
     photoExtractionAvailable: hasKey,
+    smartTextAvailable: hasKey,
     model: PHOTO_IMPORT_GEMINI_MODEL,
   });
 }

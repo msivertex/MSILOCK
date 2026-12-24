@@ -253,8 +253,14 @@ export interface Translations {
   fieldAccountNumberPlaceholder: string;
   fieldCardNumber: string;
   fieldCardNumberPlaceholder: string;
+  fieldRoutingNumber: string;
+  fieldRoutingNumberPlaceholder: string;
   fieldRoutingOrBranch: string;
   fieldRoutingOrBranchPlaceholder: string;
+  fieldIban: string;
+  fieldIbanPlaceholder: string;
+  fieldSwiftBic: string;
+  fieldSwiftBicPlaceholder: string;
   fieldPinOrPassword: string;
   fieldPinOrPasswordPlaceholder: string;
   fieldEntryDate: string;
@@ -1213,6 +1219,26 @@ export interface Translations {
   googleProfileMenuTriggerAria: (accountLabel: string) => string;
   googleProfileMenuLabel: string;
   googleLogOutCta: string;
+  aiImportConflictBadge: string;
+  aiImportConflictPickPrompt: string;
+  aiImportConflictOptionAria: (index: number) => string;
+  aiImportFieldNeedsReviewBadge: string;
+  aiImportNotesEmptyPlaceholder: string;
+  aiImportEnhanceWithAiCta: string;
+  aiImportEnhancingWithAiCta: string;
+  aiImportEnhanceWithAiHint: string;
+  aiImportSmartAppliedNote: string;
+  aiImportSmartErrorFailed: string;
+  aiImportFieldEmailLabel: string;
+  aiImportFieldUsernameLabel: string;
+  aiImportFieldPhoneLabel: string;
+  aiImportFieldAccountHolderLabel: string;
+  aiImportFieldAccountNumberLabel: string;
+  aiImportFieldRoutingNumberLabel: string;
+  aiImportFieldBranchLabel: string;
+  aiImportFieldIbanLabel: string;
+  aiImportFieldSwiftLabel: string;
+  aiImportFieldCardNumberLabel: string;
 }
 
 const en: Translations = {
@@ -1479,8 +1505,14 @@ const en: Translations = {
   fieldAccountNumberPlaceholder: 'Enter account number',
   fieldCardNumber: 'Card Number',
   fieldCardNumberPlaceholder: 'Debit or credit card number',
-  fieldRoutingOrBranch: 'Routing / Branch',
-  fieldRoutingOrBranchPlaceholder: 'Branch name or routing number',
+  fieldRoutingNumber: 'Routing Number',
+  fieldRoutingNumberPlaceholder: 'e.g. 021000021',
+  fieldRoutingOrBranch: 'Branch / Routing Info',
+  fieldRoutingOrBranchPlaceholder: 'Branch name or routing info',
+  fieldIban: 'IBAN',
+  fieldIbanPlaceholder: 'International Bank Account Number',
+  fieldSwiftBic: 'SWIFT / BIC',
+  fieldSwiftBicPlaceholder: 'Bank SWIFT or BIC code',
   fieldPinOrPassword: 'PIN / Banking Password',
   fieldPinOrPasswordPlaceholder: 'Banking PIN or online password',
   fieldEntryDate: 'Date',
@@ -2771,6 +2803,28 @@ const en: Translations = {
   googleProfileMenuTriggerAria: (accountLabel: string) => `Google account menu (${accountLabel})`,
   googleProfileMenuLabel: 'Google account',
   googleLogOutCta: 'Log Out',
+  aiImportConflictBadge: 'Multiple values found',
+  aiImportConflictPickPrompt: 'Different values were detected — choose one to keep or edit directly:',
+  aiImportConflictOptionAria: (index: number) => `Use detected option ${index}`,
+  aiImportFieldNeedsReviewBadge: 'Check',
+  aiImportNotesEmptyPlaceholder: 'No extra notes (all detected fields mapped cleanly)',
+  aiImportEnhanceWithAiCta: 'Refine Unclear Entries with Gemini',
+  aiImportEnhancingWithAiCta: 'Refining with Gemini…',
+  aiImportEnhanceWithAiHint:
+    'Some messy lines still need review. Optionally send this pasted/file text to server-side Gemini for structured field cleanup (never auto-saved or stored).',
+  aiImportSmartAppliedNote: 'Refined with smart normalization — review every field before saving.',
+  aiImportSmartErrorFailed:
+    'Could not refine text with Gemini right now. You can edit the detected fields below directly.',
+  aiImportFieldEmailLabel: 'Email',
+  aiImportFieldUsernameLabel: 'Username / Handle',
+  aiImportFieldPhoneLabel: 'Phone',
+  aiImportFieldAccountHolderLabel: 'Account Holder / Name',
+  aiImportFieldAccountNumberLabel: 'Account Number',
+  aiImportFieldRoutingNumberLabel: 'Routing Number',
+  aiImportFieldBranchLabel: 'Branch',
+  aiImportFieldIbanLabel: 'IBAN',
+  aiImportFieldSwiftLabel: 'SWIFT / BIC',
+  aiImportFieldCardNumberLabel: 'Card Number',
 };
 
 const bn: Translations = {
@@ -3040,8 +3094,14 @@ const bn: Translations = {
   fieldAccountNumberPlaceholder: 'অ্যাকাউন্ট নম্বর লিখুন',
   fieldCardNumber: 'কার্ড নম্বর',
   fieldCardNumberPlaceholder: 'ডেবিট বা ক্রেডিট কার্ড নম্বর',
-  fieldRoutingOrBranch: 'রাউটিং / ব্রাঞ্চ',
-  fieldRoutingOrBranchPlaceholder: 'ব্রাঞ্চের নাম বা রাউটিং নম্বর',
+  fieldRoutingNumber: 'রাউটিং নম্বর',
+  fieldRoutingNumberPlaceholder: 'যেমন: 021000021',
+  fieldRoutingOrBranch: 'ব্রাঞ্চ / রাউটিং তথ্য',
+  fieldRoutingOrBranchPlaceholder: 'ব্রাঞ্চের নাম বা রাউটিং তথ্য',
+  fieldIban: 'আইবিএএন (IBAN)',
+  fieldIbanPlaceholder: 'আন্তর্জাতিক ব্যাংক অ্যাকাউন্ট নম্বর',
+  fieldSwiftBic: 'সুইফট / বিআইসি (SWIFT/BIC)',
+  fieldSwiftBicPlaceholder: 'ব্যাংকের SWIFT বা BIC কোড',
   fieldPinOrPassword: 'পিন / ব্যাংকিং পাসওয়ার্ড',
   fieldPinOrPasswordPlaceholder: 'ব্যাংকিং পিন বা অনলাইন পাসওয়ার্ড',
   fieldEntryDate: 'তারিখ',
@@ -4328,6 +4388,28 @@ const bn: Translations = {
     `Google অ্যাকাউন্ট মেনু (${toBanglaDigits(accountLabel)})`,
   googleProfileMenuLabel: 'Google অ্যাকাউন্ট',
   googleLogOutCta: 'লগ আউট',
+  aiImportConflictBadge: 'একাধিক মান পাওয়া গেছে',
+  aiImportConflictPickPrompt: 'একই ফিল্ডে ভিন্ন মান পাওয়া গেছে — কোনটি রাখবেন বেছে নিন বা সরাসরি সম্পাদনা করুন:',
+  aiImportConflictOptionAria: (index: number) => `শনাক্ত করা বিকল্প ${toBanglaDigits(index)} নির্বাচন করুন`,
+  aiImportFieldNeedsReviewBadge: 'যাচাই করুন',
+  aiImportNotesEmptyPlaceholder: 'অতিরিক্ত নোট নেই (সব শনাক্ত তথ্য সঠিক ফিল্ডে বসানো হয়েছে)',
+  aiImportEnhanceWithAiCta: 'অস্পষ্ট এন্ট্রি Gemini দিয়ে সাজান',
+  aiImportEnhancingWithAiCta: 'Gemini দিয়ে সাজানো হচ্ছে…',
+  aiImportEnhanceWithAiHint:
+    'কিছু অগোছালো লাইন এখনো যাচাই প্রয়োজন। চাইলে এই টেক্সট সার্ভার-সাইড Gemini দিয়ে সাজিয়ে নিতে পারেন (কখনো স্বয়ংক্রিয়ভাবে সংরক্ষণ বা স্টোর করা হয় না)।',
+  aiImportSmartAppliedNote: 'স্মার্ট বিন্যাস সম্পন্ন — সংরক্ষণের আগে প্রতিটি ফিল্ড যাচাই করুন।',
+  aiImportSmartErrorFailed:
+    'এই মুহূর্তে Gemini দিয়ে টেক্সট সাজানো যায়নি। নিচে শনাক্ত ফিল্ডগুলো সরাসরি সম্পাদনা করতে পারেন।',
+  aiImportFieldEmailLabel: 'ইমেইল',
+  aiImportFieldUsernameLabel: 'ইউজারনেম / হ্যান্ডল',
+  aiImportFieldPhoneLabel: 'ফোন',
+  aiImportFieldAccountHolderLabel: 'অ্যাকাউন্ট হোল্ডার / নাম',
+  aiImportFieldAccountNumberLabel: 'অ্যাকাউন্ট নম্বর',
+  aiImportFieldRoutingNumberLabel: 'রাউটিং নম্বর',
+  aiImportFieldBranchLabel: 'ব্রাঞ্চ / শাখা',
+  aiImportFieldIbanLabel: 'আইবিএএন (IBAN)',
+  aiImportFieldSwiftLabel: 'সুইফট / বিআইসি',
+  aiImportFieldCardNumberLabel: 'কার্ড নম্বর',
 };
 
 export function getTranslations(lang: AppLanguage): Translations {

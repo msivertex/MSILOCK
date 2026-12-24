@@ -156,7 +156,10 @@ export interface VaultEntryFields {
   accountHolder?: string;
   accountNumber?: string;
   cardNumber?: string;
+  routingNumber?: string;
   routingOrBranch?: string;
+  iban?: string;
+  swiftBic?: string;
   pinOrPassword?: string;
 
   // Diary

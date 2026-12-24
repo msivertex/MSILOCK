@@ -4,8 +4,10 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import {
   handlePhotoImportRequest,
+  handleSmartTextImportRequest,
   PHOTO_IMPORT_GEMINI_MODEL,
   type PhotoImportPayload,
+  type SmartTextImportPayload,
 } from './server/photoImportApi';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -26,6 +28,7 @@ async function startServer(): Promise<void> {
     res.json({
       ok: true,
       photoExtractionAvailable: hasKey,
+      smartTextAvailable: hasKey,
       model: PHOTO_IMPORT_GEMINI_MODEL,
     });
   });
@@ -68,6 +71,49 @@ async function startServer(): Promise<void> {
     async (req: Request, res: Response) => {
       const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
       const result = await handlePhotoImportRequest(req.body as PhotoImportPayload, {
+        clientIp,
+      });
+      res.status(result.status).json(result.body);
+    }
+  );
+
+  // Strict method guard + JSON route for optional smart text refinement
+  app.all('/api/ai-import/smart', (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      res.status(405).json({ ok: false, code: 'method_not_allowed' });
+      return;
+    }
+    const contentType = (req.headers['content-type'] ?? '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      res.status(400).json({ ok: false, code: 'invalid_content_type' });
+      return;
+    }
+    next();
+  });
+
+  app.post(
+    '/api/ai-import/smart',
+    express.json({ limit: '512kb' }),
+    (err: unknown, _req: Request, res: Response, next: NextFunction) => {
+      if (err) {
+        const status =
+          typeof err === 'object' && err !== null && 'status' in err
+            ? Number((err as { status?: unknown }).status)
+            : 400;
+        if (status === 413) {
+          res.status(413).json({ ok: false, code: 'input_too_large' });
+          return;
+        }
+        res.status(400).json({ ok: false, code: 'invalid_request' });
+        return;
+      }
+      next();
+    },
+    async (req: Request, res: Response) => {
+      const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+      const result = await handleSmartTextImportRequest(req.body as SmartTextImportPayload, {
         clientIp,
       });
       res.status(result.status).json(result.body);

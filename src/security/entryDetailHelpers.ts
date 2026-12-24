@@ -159,7 +159,10 @@ export function buildGroupedDetailSections(
       makeRow('bankName', t.fieldBankName),
       makeRow('accountHolder', t.fieldAccountHolder),
       makeRow('accountNumber', t.fieldAccountNumber, { sensitive: true, mono: true }),
+      makeRow('routingNumber', t.fieldRoutingNumber, { mono: true }),
       makeRow('routingOrBranch', t.fieldRoutingOrBranch, { mono: true }),
+      makeRow('iban', t.fieldIban, { sensitive: true, mono: true }),
+      makeRow('swiftBic', t.fieldSwiftBic, { mono: true }),
     ]);
     pushGroup('account', t.entryDetailGroupAccount, accountRows);
 
@@ -210,7 +213,10 @@ export function buildGroupedDetailSections(
     { key: 'accountHolder', label: t.fieldAccountHolder },
     { key: 'accountNumber', label: t.fieldAccountNumber, sensitive: true, mono: true },
     { key: 'cardNumber', label: t.fieldCardNumber, sensitive: true, mono: true },
+    { key: 'routingNumber', label: t.fieldRoutingNumber, mono: true },
     { key: 'routingOrBranch', label: t.fieldRoutingOrBranch, mono: true },
+    { key: 'iban', label: t.fieldIban, sensitive: true, mono: true },
+    { key: 'swiftBic', label: t.fieldSwiftBic, mono: true },
     { key: 'registrationContact', label: t.fieldRegistrationContact },
     { key: 'username', label: t.fieldUsername },
     { key: 'email', label: t.fieldEmail },
