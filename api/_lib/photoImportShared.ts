@@ -23,7 +23,10 @@ export type AiFieldConfidence = 'high' | 'medium' | 'low';
 
 export type AiConflictField =
   | 'password'
+  | 'pinOrPassword'
+  | 'secretValue'
   | 'email'
+  | 'registrationContact'
   | 'username'
   | 'accountNumber'
   | 'routingNumber'
@@ -40,6 +43,7 @@ export interface RawAiImportItem {
   name?: string;
   platform?: string;
   provider?: string;
+  registrationContact?: string;
   username?: string;
   email?: string;
   password?: string;
@@ -703,11 +707,10 @@ export function normalizeRawAiImportItem(raw: RawAiImportItem): RawAiImportItem 
 
   if (
     normalized.username &&
-    !normalized.email &&
     SMART_EMAIL_SHAPE_REGEX.test(normalized.username) &&
     SMART_EMAIL_SHAPE_REGEX.exec(normalized.username)?.[0] === normalized.username
   ) {
-    normalized.email = normalized.username;
+    setFieldWithConflict(normalized, 'email', normalized.username, 'high');
     normalized.username = undefined;
   }
 

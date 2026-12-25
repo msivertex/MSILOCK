@@ -17,9 +17,14 @@ import {
   X,
 } from 'lucide-react';
 import { CATEGORY_DEFINITIONS, VAULT_CATEGORY_IDS } from '../data/categories';
+import {
+  getCategoryFieldConfig,
+  type CategoryFieldSpec,
+} from '../data/categoryFieldConfig';
 import { handleRovingKeyDown } from '../hooks/useDialogAccessibility';
 import { formatNumberForLanguage, type Translations } from '../i18n/translations';
 import {
+  adaptCandidateForCategorySwitch,
   buildCandidatesFromAiRawItems,
   buildVaultEntriesFromAiCandidates,
   extractAiImportCandidates,
@@ -31,6 +36,7 @@ import {
   type AiImportCandidate,
   type RawAiImportItem,
 } from '../security/aiImport';
+import { validateEntryInput } from '../security/entryValidation';
 import type {
   AppLanguage,
   CustomCategory,
@@ -38,6 +44,7 @@ import type {
   VaultEntry,
 } from '../types/vault';
 import type { CsvImportCommitResult } from './CsvImportWizard';
+import { SOCIAL_PLATFORM_PRESETS } from './SocialPlatformIcons';
 
 export type AiImportInputMode = 'paste' | 'file' | 'photo';
 
@@ -57,28 +64,37 @@ const INPUT_CLASS =
 const LOW_CONF_INPUT_CLASS =
   'min-h-[48px] sm:min-h-[44px] w-full rounded-xl border border-amber-500/75 dark:border-amber-400/55 bg-amber-50/55 dark:bg-amber-950/25 px-3.5 py-2.5 text-base sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-600 dark:placeholder:text-slate-300 focus:border-amber-600 dark:focus:border-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-500/25 disabled:opacity-60';
 
-function getCandidateSecretValue(cand: AiImportCandidate): string {
-  if (cand.categoryId === 'bank') {
-    return cand.fields.pinOrPassword ?? cand.fields.password ?? '';
+const ERROR_INPUT_CLASS =
+  'min-h-[48px] sm:min-h-[44px] w-full rounded-xl border border-red-500/80 dark:border-red-400/75 bg-white/95 dark:bg-slate-950/65 px-3.5 py-2.5 text-base sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-600 dark:placeholder:text-slate-300 focus:border-red-600 dark:focus:border-red-400 focus:outline-none focus:ring-2 focus:ring-red-500/20 disabled:opacity-60';
+
+function readCandidateFieldValue(cand: AiImportCandidate, spec: CategoryFieldSpec): string {
+  if (spec.target === 'title') return cand.title;
+  if (spec.target === 'content') return cand.content;
+  if (spec.fieldKey) {
+    return cand.fields[spec.fieldKey] ?? '';
   }
-  if (cand.categoryId === 'code') {
-    return cand.fields.secretValue ?? cand.fields.password ?? '';
-  }
-  return cand.fields.password ?? cand.fields.pinOrPassword ?? cand.fields.secretValue ?? '';
+  return '';
 }
 
-function updateCandidateSecret(cand: AiImportCandidate, value: string): AiImportCandidate {
-  const nextFields = { ...cand.fields };
-  if (cand.categoryId === 'bank') {
-    nextFields.pinOrPassword = value;
-    delete nextFields.password;
-  } else if (cand.categoryId === 'code') {
-    nextFields.secretValue = value;
-    delete nextFields.password;
-  } else {
-    nextFields.password = value;
+function writeCandidateFieldValue(
+  cand: AiImportCandidate,
+  spec: CategoryFieldSpec,
+  value: string
+): AiImportCandidate {
+  if (spec.target === 'title') {
+    return { ...cand, title: value };
   }
-  return { ...cand, fields: nextFields };
+  if (spec.target === 'content') {
+    return { ...cand, content: value };
+  }
+  if (spec.fieldKey) {
+    const nextFields = { ...cand.fields, [spec.fieldKey]: value };
+    if (spec.fieldKey === 'bankName') {
+      return { ...cand, title: value, fields: nextFields };
+    }
+    return { ...cand, fields: nextFields };
+  }
+  return cand;
 }
 
 function maskSecretPreview(value: string): string {
@@ -118,6 +134,7 @@ export const AiImportPanel: React.FC<AiImportPanelProps> = ({
   const [candidates, setCandidates] = useState<AiImportCandidate[] | null>(initialCandidates);
   const [truncated, setTruncated] = useState(false);
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
+  const [hasAttemptedSave, setHasAttemptedSave] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedCount, setSavedCount] = useState<number | null>(null);
 
@@ -183,6 +200,7 @@ export const AiImportPanel: React.FC<AiImportPanelProps> = ({
     setCandidates(null);
     setTruncated(false);
     setRevealedIds({});
+    setHasAttemptedSave(false);
     setError(null);
     setSmartAppliedNotice(false);
     setLastRawSourceText(null);
@@ -458,21 +476,14 @@ export const AiImportPanel: React.FC<AiImportPanelProps> = ({
     selectedValue: string
   ) => {
     updateCandidate(candId, (cand) => {
-      let updated: AiImportCandidate;
-      if (field === 'password') {
-        updated = updateCandidateSecret(cand, selectedValue);
-      } else {
-        updated = {
-          ...cand,
-          fields: {
-            ...cand.fields,
-            [field]: selectedValue,
-          },
-        };
-      }
-      const nextConfidence = { ...(updated.fieldConfidence ?? {}), [field]: 'high' as const };
+      const nextFields = {
+        ...cand.fields,
+        [field]: selectedValue,
+      };
+      const nextConfidence = { ...(cand.fieldConfidence ?? {}), [field]: 'high' as const };
       return {
-        ...updated,
+        ...cand,
+        fields: nextFields,
         fieldConfidence: nextConfidence,
       };
     });
@@ -482,17 +493,9 @@ export const AiImportPanel: React.FC<AiImportPanelProps> = ({
     updateCandidate(id, (cand) => {
       if (rawValue.startsWith('custom:')) {
         const customId = rawValue.slice('custom:'.length);
-        return {
-          ...cand,
-          categoryId: 'note',
-          customCategoryId: customId,
-        };
+        return adaptCandidateForCategorySwitch(cand, 'note', customId);
       }
-      return {
-        ...cand,
-        categoryId: rawValue as VaultCategoryId,
-        customCategoryId: undefined,
-      };
+      return adaptCandidateForCategorySwitch(cand, rawValue as VaultCategoryId, undefined);
     });
   };
 
@@ -502,6 +505,27 @@ export const AiImportPanel: React.FC<AiImportPanelProps> = ({
 
   const handleConfirmSave = async () => {
     if (!candidates || saving) return;
+    const included = candidates.filter((c) => c.included);
+    if (included.length === 0) {
+      setError(t.aiImportErrorNoEntries);
+      return;
+    }
+
+    const hasInvalidCandidate = included.some(
+      (c) =>
+        !validateEntryInput({
+          categoryId: c.categoryId,
+          title: c.title,
+          content: c.content,
+          fields: c.fields,
+        }).valid
+    );
+    if (hasInvalidCandidate) {
+      setHasAttemptedSave(true);
+      setError(t.aiImportValidationFixHint);
+      return;
+    }
+
     const entriesToSave = buildVaultEntriesFromAiCandidates(candidates);
     if (entriesToSave.length === 0) {
       setError(t.aiImportErrorNoEntries);
@@ -519,6 +543,7 @@ export const AiImportPanel: React.FC<AiImportPanelProps> = ({
       setPasteText('');
       setCandidates(null);
       setTruncated(false);
+      setHasAttemptedSave(false);
       setSmartAppliedNotice(false);
       setLastRawSourceText(null);
       setRevealedIds({});
@@ -546,7 +571,8 @@ export const AiImportPanel: React.FC<AiImportPanelProps> = ({
   const renderFieldLabel = (
     htmlFor: string,
     labelText: string,
-    isLowConf: boolean
+    isLowConf: boolean,
+    isRequired = false
   ) => (
     <div className="mb-1 flex items-center justify-between gap-2">
       <label
@@ -554,6 +580,11 @@ export const AiImportPanel: React.FC<AiImportPanelProps> = ({
         className="block text-[13.5px] sm:text-xs font-semibold text-slate-700 dark:text-slate-300"
       >
         {labelText}
+        {isRequired && (
+          <span className="ml-0.5 text-red-600 dark:text-red-400" aria-hidden="true">
+            *
+          </span>
+        )}
       </label>
       {isLowConf && (
         <span className="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-[13px] sm:text-xs font-semibold text-amber-900 dark:border-amber-400/35 dark:bg-amber-400/15 dark:text-amber-200">
@@ -993,15 +1024,27 @@ export const AiImportPanel: React.FC<AiImportPanelProps> = ({
             </p>
           )}
 
-          {/* Editable Candidate Cards */}
+          {/* Shared preset platform suggestions for Social review inputs */}
+          <datalist id="ai-social-platform-presets">
+            {SOCIAL_PLATFORM_PRESETS.map((preset) => (
+              <option key={preset} value={preset} />
+            ))}
+          </datalist>
+
+          {/* Editable Candidate Cards — fields & order strictly driven by CATEGORY_FIELD_CONFIG */}
           <ul className="space-y-3" role="list">
             {activeCandidates.map((cand, index) => {
-              const secretVal = getCandidateSecretValue(cand);
+              const catConfig = getCategoryFieldConfig(cand.categoryId);
+              const candValidation = validateEntryInput({
+                categoryId: cand.categoryId,
+                title: cand.title,
+                content: cand.content,
+                fields: cand.fields,
+              });
               const isSecretRevealed = Boolean(revealedIds[cand.id]);
               const selectValue = cand.customCategoryId
                 ? `custom:${cand.customCategoryId}`
                 : cand.categoryId;
-              const isBank = cand.categoryId === 'bank';
               const lowConf = (key: string) => cand.fieldConfidence?.[key] === 'low';
 
               return (
@@ -1052,408 +1095,177 @@ export const AiImportPanel: React.FC<AiImportPanelProps> = ({
                     </button>
                   </div>
 
+                  {/* Category selector */}
+                  <div>
+                    {renderFieldLabel(
+                      `ai-cand-cat-${cand.id}`,
+                      t.aiImportCategoryLabel,
+                      lowConf('category')
+                    )}
+                    <select
+                      id={`ai-cand-cat-${cand.id}`}
+                      value={selectValue}
+                      onChange={(e) => handleCategoryChange(cand.id, e.target.value)}
+                      className={lowConf('category') ? LOW_CONF_INPUT_CLASS : INPUT_CLASS}
+                    >
+                      {VAULT_CATEGORY_IDS.map((cid) => (
+                        <option key={cid} value={cid}>
+                          {t.categories[cid].name}
+                        </option>
+                      ))}
+                      {customCategories.map((cc) => (
+                        <option key={cc.id} value={`custom:${cc.id}`}>
+                          {cc.name} ({CATEGORY_DEFINITIONS.note.id})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Category-specific fields in exact configured visual & focus order */}
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {/* Category selector */}
-                    <div>
-                      {renderFieldLabel(
-                        `ai-cand-cat-${cand.id}`,
-                        t.aiImportCategoryLabel,
-                        lowConf('category')
-                      )}
-                      <select
-                        id={`ai-cand-cat-${cand.id}`}
-                        value={selectValue}
-                        onChange={(e) => handleCategoryChange(cand.id, e.target.value)}
-                        className={lowConf('category') ? LOW_CONF_INPUT_CLASS : INPUT_CLASS}
-                      >
-                        {VAULT_CATEGORY_IDS.map((cid) => (
-                          <option key={cid} value={cid}>
-                            {t.categories[cid].name}
-                          </option>
-                        ))}
-                        {customCategories.map((cc) => (
-                          <option key={cc.id} value={`custom:${cc.id}`}>
-                            {cc.name} ({CATEGORY_DEFINITIONS.note.id})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    {catConfig.fields.map((spec) => {
+                      const inputId = `${spec.reviewInputIdPrefix}-${cand.id}`;
+                      const value = readCandidateFieldValue(cand, spec);
+                      const isLow = lowConf(spec.id);
+                      const errorCode =
+                        hasAttemptedSave && spec.validationKey
+                          ? candValidation.errors[spec.validationKey]
+                          : undefined;
+                      const errorMsg = errorCode ? t.entryValidationErrors[errorCode] : null;
+                      const errorId = `ai-cand-err-${spec.id}-${cand.id}`;
+                      const baseClass = errorMsg
+                        ? ERROR_INPUT_CLASS
+                        : isLow
+                          ? LOW_CONF_INPUT_CLASS
+                          : INPUT_CLASS;
+                      const monoSuffix = spec.mono ? ' font-mono' : '';
+                      const placeholder =
+                        spec.id === 'content' &&
+                        (cand.categoryId === 'email' ||
+                          cand.categoryId === 'social' ||
+                          cand.categoryId === 'bank')
+                          ? t.aiImportNotesEmptyPlaceholder
+                          : spec.getPlaceholder(t);
 
-                    {/* Title / Bank Name */}
-                    <div>
-                      {renderFieldLabel(
-                        `ai-cand-title-${cand.id}`,
-                        isBank ? t.fieldBankName : t.aiImportTitleFieldLabel,
-                        lowConf('title') || lowConf('bankName')
-                      )}
-                      <input
-                        id={`ai-cand-title-${cand.id}`}
-                        type="text"
-                        value={isBank ? cand.fields.bankName ?? cand.title : cand.title}
-                        onChange={(e) =>
-                          updateCandidate(cand.id, (c) =>
-                            c.categoryId === 'bank'
-                              ? {
-                                  ...c,
-                                  title: e.target.value,
-                                  fields: { ...c.fields, bankName: e.target.value },
-                                }
-                              : { ...c, title: e.target.value }
-                          )
-                        }
-                        className={lowConf('title') || lowConf('bankName') ? LOW_CONF_INPUT_CLASS : INPUT_CLASS}
-                      />
-                    </div>
-
-                    {/* Bank-specific structured fields */}
-                    {isBank ? (
-                      <>
-                        {/* Account Holder / Name */}
-                        <div>
-                          {renderFieldLabel(
-                            `ai-cand-holder-${cand.id}`,
-                            t.aiImportFieldAccountHolderLabel,
-                            lowConf('accountHolder')
-                          )}
-                          <input
-                            id={`ai-cand-holder-${cand.id}`}
-                            type="text"
-                            value={cand.fields.accountHolder ?? ''}
-                            onChange={(e) =>
-                              updateCandidate(cand.id, (c) => ({
-                                ...c,
-                                fields: { ...c.fields, accountHolder: e.target.value },
-                              }))
-                            }
-                            className={lowConf('accountHolder') ? LOW_CONF_INPUT_CLASS : INPUT_CLASS}
-                          />
-                        </div>
-
-                        {/* Account Number */}
-                        <div>
-                          {renderFieldLabel(
-                            `ai-cand-acct-${cand.id}`,
-                            t.aiImportFieldAccountNumberLabel,
-                            lowConf('accountNumber')
-                          )}
-                          <input
-                            id={`ai-cand-acct-${cand.id}`}
-                            type="text"
-                            data-ai-low-confidence={lowConf('accountNumber') ? 'accountNumber' : undefined}
-                            value={cand.fields.accountNumber ?? ''}
-                            onChange={(e) =>
-                              updateCandidate(cand.id, (c) => ({
-                                ...c,
-                                fields: { ...c.fields, accountNumber: e.target.value },
-                              }))
-                            }
-                            className={`${lowConf('accountNumber') ? LOW_CONF_INPUT_CLASS : INPUT_CLASS} font-mono`}
-                          />
-                          {renderConflictPicker(
-                            cand,
-                            'accountNumber',
-                            cand.fields.accountNumber ?? '',
-                            false,
-                            true
-                          )}
-                        </div>
-
-                        {/* Routing Number */}
-                        <div>
-                          {renderFieldLabel(
-                            `ai-cand-routing-${cand.id}`,
-                            t.aiImportFieldRoutingNumberLabel,
-                            lowConf('routingNumber')
-                          )}
-                          <input
-                            id={`ai-cand-routing-${cand.id}`}
-                            type="text"
-                            data-ai-low-confidence={lowConf('routingNumber') ? 'routingNumber' : undefined}
-                            value={cand.fields.routingNumber ?? ''}
-                            onChange={(e) =>
-                              updateCandidate(cand.id, (c) => ({
-                                ...c,
-                                fields: { ...c.fields, routingNumber: e.target.value },
-                              }))
-                            }
-                            className={`${lowConf('routingNumber') ? LOW_CONF_INPUT_CLASS : INPUT_CLASS} font-mono`}
-                          />
-                          {renderConflictPicker(
-                            cand,
-                            'routingNumber',
-                            cand.fields.routingNumber ?? '',
-                            false,
-                            true
-                          )}
-                        </div>
-
-                        {/* Branch */}
-                        <div>
-                          {renderFieldLabel(
-                            `ai-cand-branch-${cand.id}`,
-                            t.aiImportFieldBranchLabel,
-                            lowConf('routingOrBranch')
-                          )}
-                          <input
-                            id={`ai-cand-branch-${cand.id}`}
-                            type="text"
-                            value={cand.fields.routingOrBranch ?? ''}
-                            onChange={(e) =>
-                              updateCandidate(cand.id, (c) => ({
-                                ...c,
-                                fields: { ...c.fields, routingOrBranch: e.target.value },
-                              }))
-                            }
-                            className={INPUT_CLASS}
-                          />
-                        </div>
-
-                        {/* IBAN (shown if detected) */}
-                        {cand.fields.iban && (
-                          <div>
-                            {renderFieldLabel(
-                              `ai-cand-iban-${cand.id}`,
-                              t.aiImportFieldIbanLabel,
-                              lowConf('iban')
-                            )}
-                            <input
-                              id={`ai-cand-iban-${cand.id}`}
-                              type="text"
-                              value={cand.fields.iban}
-                              onChange={(e) =>
-                                updateCandidate(cand.id, (c) => ({
-                                  ...c,
-                                  fields: { ...c.fields, iban: e.target.value },
-                                }))
-                              }
-                              className={`${INPUT_CLASS} font-mono`}
-                            />
-                          </div>
-                        )}
-
-                        {/* SWIFT/BIC (shown if detected) */}
-                        {cand.fields.swiftBic && (
-                          <div>
-                            {renderFieldLabel(
-                              `ai-cand-swift-${cand.id}`,
-                              t.aiImportFieldSwiftLabel,
-                              lowConf('swiftBic')
-                            )}
-                            <input
-                              id={`ai-cand-swift-${cand.id}`}
-                              type="text"
-                              value={cand.fields.swiftBic}
-                              onChange={(e) =>
-                                updateCandidate(cand.id, (c) => ({
-                                  ...c,
-                                  fields: { ...c.fields, swiftBic: e.target.value },
-                                }))
-                              }
-                              className={`${INPUT_CLASS} font-mono`}
-                            />
-                          </div>
-                        )}
-
-                        {/* Card Number (shown if detected) */}
-                        {cand.fields.cardNumber && (
-                          <div>
-                            {renderFieldLabel(
-                              `ai-cand-card-${cand.id}`,
-                              t.aiImportFieldCardNumberLabel,
-                              lowConf('cardNumber')
-                            )}
-                            <input
-                              id={`ai-cand-card-${cand.id}`}
-                              type="text"
-                              value={cand.fields.cardNumber}
-                              onChange={(e) =>
-                                updateCandidate(cand.id, (c) => ({
-                                  ...c,
-                                  fields: { ...c.fields, cardNumber: e.target.value },
-                                }))
-                              }
-                              className={`${INPUT_CLASS} font-mono`}
-                            />
-                          </div>
-                        )}
-                      </>
-                    ) : (
-                      <>
-                        {/* Email */}
-                        <div>
-                          {renderFieldLabel(
-                            `ai-cand-email-${cand.id}`,
-                            t.aiImportFieldEmailLabel,
-                            lowConf('email')
-                          )}
-                          <input
-                            id={`ai-cand-email-${cand.id}`}
-                            type="email"
-                            data-ai-low-confidence={lowConf('email') ? 'email' : undefined}
-                            value={cand.fields.email ?? ''}
-                            onChange={(e) =>
-                              updateCandidate(cand.id, (c) => ({
-                                ...c,
-                                fields: { ...c.fields, email: e.target.value },
-                              }))
-                            }
-                            className={lowConf('email') ? LOW_CONF_INPUT_CLASS : INPUT_CLASS}
-                          />
-                          {renderConflictPicker(
-                            cand,
-                            'email',
-                            cand.fields.email ?? '',
-                            false,
-                            true
-                          )}
-                        </div>
-
-                        {/* Username / Handle */}
-                        <div>
-                          {renderFieldLabel(
-                            `ai-cand-user-${cand.id}`,
-                            t.aiImportFieldUsernameLabel,
-                            lowConf('username')
-                          )}
-                          <input
-                            id={`ai-cand-user-${cand.id}`}
-                            type="text"
-                            data-ai-low-confidence={lowConf('username') ? 'username' : undefined}
-                            value={cand.fields.username ?? ''}
-                            onChange={(e) =>
-                              updateCandidate(cand.id, (c) => ({
-                                ...c,
-                                fields: { ...c.fields, username: e.target.value },
-                              }))
-                            }
-                            className={lowConf('username') ? LOW_CONF_INPUT_CLASS : INPUT_CLASS}
-                          />
-                          {renderConflictPicker(
-                            cand,
-                            'username',
-                            cand.fields.username ?? '',
-                            false,
-                            true
-                          )}
-                        </div>
-                      </>
-                    )}
-
-                    {/* Masked Secret (Password / PIN / Secret) with Reveal toggle & conflict picker */}
-                    <div>
-                      {renderFieldLabel(
-                        `ai-cand-secret-${cand.id}`,
-                        t.aiImportSecretFieldLabel,
-                        lowConf('password')
-                      )}
-                      <div className="relative">
-                        <input
-                          id={`ai-cand-secret-${cand.id}`}
-                          type={isSecretRevealed ? 'text' : 'password'}
-                          autoComplete="off"
-                          data-ai-low-confidence={lowConf('password') ? 'password' : undefined}
-                          value={secretVal}
-                          onChange={(e) =>
-                            updateCandidate(cand.id, (c) =>
-                              updateCandidateSecret(c, e.target.value)
-                            )
-                          }
-                          className={`${lowConf('password') ? LOW_CONF_INPUT_CLASS : INPUT_CLASS} pr-12 font-mono`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setRevealedIds((prev) => ({
-                              ...prev,
-                              [cand.id]: !prev[cand.id],
-                            }))
-                          }
-                          aria-label={isSecretRevealed ? t.hidePassword : t.showPassword}
-                          className="absolute inset-y-0 right-0 flex min-h-[44px] min-w-[44px] items-center justify-center rounded-r-xl text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+                      return (
+                        <div
+                          key={spec.id}
+                          data-ai-review-field={spec.id}
+                          className={spec.reviewFullWidth ? 'sm:col-span-2' : undefined}
                         >
-                          {isSecretRevealed ? (
-                            <EyeOff className="h-4 w-4" aria-hidden="true" />
-                          ) : (
-                            <Eye className="h-4 w-4" aria-hidden="true" />
+                          {renderFieldLabel(
+                            inputId,
+                            spec.getLabel(t),
+                            isLow,
+                            spec.requirement === 'required'
                           )}
-                        </button>
-                      </div>
-                      {renderConflictPicker(
-                        cand,
-                        'password',
-                        secretVal,
-                        true,
-                        isSecretRevealed
-                      )}
-                    </div>
 
-                    {/* Phone (shown when detected) */}
-                    {cand.fields.phoneNumber && (
-                      <div>
-                        {renderFieldLabel(
-                          `ai-cand-phone-${cand.id}`,
-                          t.aiImportFieldPhoneLabel,
-                          lowConf('phoneNumber')
-                        )}
-                        <input
-                          id={`ai-cand-phone-${cand.id}`}
-                          type="tel"
-                          value={cand.fields.phoneNumber}
-                          onChange={(e) =>
-                            updateCandidate(cand.id, (c) => ({
-                              ...c,
-                              fields: { ...c.fields, phoneNumber: e.target.value },
-                            }))
-                          }
-                          className={`${lowConf('phoneNumber') ? LOW_CONF_INPUT_CLASS : INPUT_CLASS} font-mono`}
-                        />
-                        {renderConflictPicker(
-                          cand,
-                          'phoneNumber',
-                          cand.fields.phoneNumber,
-                          false,
-                          true
-                        )}
-                      </div>
-                    )}
+                          {spec.isSecret ? (
+                            <div className="relative">
+                              <input
+                                id={inputId}
+                                type={isSecretRevealed ? 'text' : 'password'}
+                                autoComplete={spec.autoComplete}
+                                data-ai-low-confidence={isLow ? spec.id : undefined}
+                                value={value}
+                                placeholder={placeholder}
+                                aria-invalid={Boolean(errorMsg)}
+                                aria-describedby={errorMsg ? errorId : undefined}
+                                onChange={(e) =>
+                                  updateCandidate(cand.id, (c) =>
+                                    writeCandidateFieldValue(c, spec, e.target.value)
+                                  )
+                                }
+                                className={`${baseClass} pr-12 font-mono`}
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRevealedIds((prev) => ({
+                                    ...prev,
+                                    [cand.id]: !prev[cand.id],
+                                  }))
+                                }
+                                aria-label={isSecretRevealed ? t.hidePassword : t.showPassword}
+                                className="absolute inset-y-0 right-0 flex min-h-[44px] min-w-[44px] items-center justify-center rounded-r-xl text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+                              >
+                                {isSecretRevealed ? (
+                                  <EyeOff className="h-4 w-4" aria-hidden="true" />
+                                ) : (
+                                  <Eye className="h-4 w-4" aria-hidden="true" />
+                                )}
+                              </button>
+                            </div>
+                          ) : spec.inputType === 'textarea' ? (
+                            <textarea
+                              id={inputId}
+                              rows={
+                                cand.categoryId === 'code' ||
+                                cand.categoryId === 'diary' ||
+                                cand.categoryId === 'note'
+                                  ? 3
+                                  : 2
+                              }
+                              autoComplete={spec.autoComplete}
+                              data-ai-low-confidence={isLow ? spec.id : undefined}
+                              value={value}
+                              placeholder={placeholder}
+                              aria-invalid={Boolean(errorMsg)}
+                              aria-describedby={errorMsg ? errorId : undefined}
+                              onChange={(e) =>
+                                updateCandidate(cand.id, (c) =>
+                                  writeCandidateFieldValue(c, spec, e.target.value)
+                                )
+                              }
+                              className={`${baseClass}${monoSuffix} resize-y`}
+                            />
+                          ) : (
+                            <input
+                              id={inputId}
+                              type={spec.inputType === 'platform' ? 'text' : spec.inputType}
+                              list={
+                                spec.inputType === 'platform'
+                                  ? 'ai-social-platform-presets'
+                                  : undefined
+                              }
+                              autoComplete={spec.autoComplete}
+                              data-ai-low-confidence={isLow ? spec.id : undefined}
+                              value={value}
+                              placeholder={placeholder}
+                              aria-invalid={Boolean(errorMsg)}
+                              aria-describedby={errorMsg ? errorId : undefined}
+                              onChange={(e) =>
+                                updateCandidate(cand.id, (c) =>
+                                  writeCandidateFieldValue(c, spec, e.target.value)
+                                )
+                              }
+                              className={`${baseClass}${monoSuffix}`}
+                            />
+                          )}
 
-                    {/* Website URL (shown if present or login category) */}
-                    {(cand.fields.website || cand.categoryId === 'social' || cand.categoryId === 'email') && (
-                      <div>
-                        {renderFieldLabel(
-                          `ai-cand-url-${cand.id}`,
-                          t.aiImportWebsiteFieldLabel,
-                          lowConf('website')
-                        )}
-                        <input
-                          id={`ai-cand-url-${cand.id}`}
-                          type="url"
-                          value={cand.fields.website ?? ''}
-                          onChange={(e) =>
-                            updateCandidate(cand.id, (c) => ({
-                              ...c,
-                              fields: { ...c.fields, website: e.target.value },
-                            }))
-                          }
-                          className={INPUT_CLASS}
-                        />
-                      </div>
-                    )}
+                          {errorMsg && (
+                            <p
+                              id={errorId}
+                              role="alert"
+                              className="mt-1.5 flex items-start gap-1.5 text-[13px] sm:text-xs font-medium text-red-600 dark:text-red-400"
+                            >
+                              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              <span>{errorMsg}</span>
+                            </p>
+                          )}
 
-                    {/* Notes (explicitly shows ONLY genuinely unassigned leftover text) */}
-                    <div className="sm:col-span-2">
-                      {renderFieldLabel(`ai-cand-notes-${cand.id}`, t.aiImportNotesFieldLabel, false)}
-                      <input
-                        id={`ai-cand-notes-${cand.id}`}
-                        type="text"
-                        value={cand.content}
-                        placeholder={t.aiImportNotesEmptyPlaceholder}
-                        onChange={(e) =>
-                          updateCandidate(cand.id, (c) => ({ ...c, content: e.target.value }))
-                        }
-                        className={INPUT_CLASS}
-                      />
-                    </div>
+                          {spec.supportsConflict &&
+                            spec.conflictKey &&
+                            renderConflictPicker(
+                              cand,
+                              spec.conflictKey,
+                              value,
+                              Boolean(spec.isSecret),
+                              spec.isSecret ? isSecretRevealed : true
+                            )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </li>
               );

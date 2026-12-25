@@ -1,17 +1,11 @@
+import {
+  getAllowedVaultFieldKeys,
+  getCategoryFieldConfig,
+  type CategoryValidationKey,
+} from '../data/categoryFieldConfig';
 import type { VaultCategoryId, VaultEntryFields } from '../types/vault';
 
-export type EntryValidationFieldKey =
-  | 'title'
-  | 'platform'
-  | 'registrationContact'
-  | 'username'
-  | 'email'
-  | 'password'
-  | 'bankName'
-  | 'accountNumber'
-  | 'cardNumber'
-  | 'secretValue'
-  | 'content';
+export type EntryValidationFieldKey = CategoryValidationKey;
 
 export type EntryValidationErrorCode =
   | 'socialPlatformRequired'
@@ -50,29 +44,54 @@ export function hasNonWhitespace(value: string | undefined | null): boolean {
 }
 
 /**
- * Checks whether an entry draft contains at least one meaningful non-whitespace field
- * (ignoring auto-filled metadata like entryDate alone).
+ * Checks whether an entry draft contains at least one meaningful non-whitespace value
+ * among ONLY the visible fields configured for `categoryId`
+ * (ignoring auto-filled metadata like entryDate alone and ignoring hidden/inapplicable fields).
  */
 export function hasMeaningfulEntryContent(input: EntryValidationInput): boolean {
-  if (hasNonWhitespace(input.title) || hasNonWhitespace(input.content)) {
-    return true;
-  }
+  const config = getCategoryFieldConfig(input.categoryId);
   const fields = input.fields ?? {};
-  return (Object.keys(fields) as (keyof VaultEntryFields)[]).some((key) => {
-    if (key === 'entryDate') return false;
-    return hasNonWhitespace(fields[key]);
-  });
+
+  for (const spec of config.fields) {
+    if (spec.target === 'title' && hasNonWhitespace(input.title)) {
+      return true;
+    }
+    if (spec.target === 'content' && hasNonWhitespace(input.content)) {
+      return true;
+    }
+    if (spec.target === 'field' && spec.fieldKey) {
+      if (spec.fieldKey === 'entryDate') continue;
+      if (hasNonWhitespace(fields[spec.fieldKey])) {
+        return true;
+      }
+    }
+  }
+
+  // Fallback check against allowed keys in case of custom categories
+  const allowed = getAllowedVaultFieldKeys(input.categoryId);
+  return allowed.some((key) => key !== 'entryDate' && hasNonWhitespace(fields[key]));
 }
 
 /**
- * Category-aware validation for vault entries.
- * All fields are trimmed before checking so spaces-only values never count as content.
- * Returns field errors and the first invalid field in visual top-to-bottom form order.
+ * Category-aware validation strictly driven by `CATEGORY_FIELD_CONFIG`.
+ * Only visible fields for the active category are validated; hidden/inapplicable fields
+ * are never required or validated.
+ * Returns field errors and the first invalid field in exact top-to-bottom visual form order.
  */
 export function validateEntryInput(input: EntryValidationInput): EntryValidationResult {
   const { categoryId, title, content, fields } = input;
+  const config = getCategoryFieldConfig(categoryId);
+  const isKnownBuiltIn =
+    categoryId === 'social' ||
+    categoryId === 'email' ||
+    categoryId === 'bank' ||
+    categoryId === 'code' ||
+    categoryId === 'diary' ||
+    categoryId === 'note';
+
   const errors: Partial<Record<EntryValidationFieldKey, EntryValidationErrorCode>> = {};
   let firstErrorField: EntryValidationFieldKey | null = null;
+  const checkedEitherGroups = new Set<string>();
 
   const setError = (field: EntryValidationFieldKey, code: EntryValidationErrorCode) => {
     errors[field] = code;
@@ -81,89 +100,75 @@ export function validateEntryInput(input: EntryValidationInput): EntryValidation
     }
   };
 
-  switch (categoryId) {
-    case 'social': {
-      if (!hasNonWhitespace(fields.platform)) {
-        setError('platform', 'socialPlatformRequired');
+  const readSpecValue = (spec: (typeof config.fields)[number]): string => {
+    if (spec.target === 'title') return title ?? '';
+    if (spec.target === 'content') return content ?? '';
+    if (spec.fieldKey) return fields[spec.fieldKey] ?? '';
+    return '';
+  };
+
+  for (const spec of config.fields) {
+    if (spec.requirement === 'optional') continue;
+
+    if (spec.requirement === 'either' && spec.eitherGroup) {
+      if (checkedEitherGroups.has(spec.eitherGroup)) continue;
+      checkedEitherGroups.add(spec.eitherGroup);
+
+      const groupSpecs = config.fields.filter((s) => s.eitherGroup === spec.eitherGroup);
+      const anyFilled = groupSpecs.some((s) => hasNonWhitespace(readSpecValue(s)));
+      if (!anyFilled) {
+        const errorCode: EntryValidationErrorCode =
+          spec.eitherGroup === 'bankNumber'
+            ? 'bankNumberRequired'
+            : 'codeContentOrSecretRequired';
+        for (const member of groupSpecs) {
+          if (member.validationKey) {
+            setError(member.validationKey, errorCode);
+          }
+        }
       }
-      const hasAccountIdentity =
-        hasNonWhitespace(fields.registrationContact) ||
-        hasNonWhitespace(fields.username) ||
-        hasNonWhitespace(fields.email);
-      if (!hasAccountIdentity) {
-        setError('registrationContact', 'socialAccountRequired');
-        setError('username', 'socialAccountRequired');
-      }
-      break;
+      continue;
     }
 
-    case 'email': {
-      const trimmedEmail = (fields.email ?? '').trim();
-      if (!trimmedEmail) {
-        setError('email', 'emailAddressRequired');
-      } else if (!BASIC_EMAIL_REGEX.test(trimmedEmail)) {
-        setError('email', 'emailAddressInvalid');
-      }
-      if (!hasNonWhitespace(fields.password)) {
-        setError('password', 'emailPasswordRequired');
-      }
-      break;
-    }
+    if (spec.requirement === 'required' && spec.validationKey) {
+      const rawVal = readSpecValue(spec);
+      const trimmed = rawVal.trim();
 
-    case 'bank': {
-      if (!hasNonWhitespace(fields.bankName)) {
-        setError('bankName', 'bankNameRequired');
+      if (spec.id === 'platform') {
+        if (!trimmed) setError('platform', 'socialPlatformRequired');
+      } else if (spec.id === 'registrationContact') {
+        if (!trimmed) setError('registrationContact', 'socialAccountRequired');
+      } else if (spec.id === 'email') {
+        if (!trimmed) {
+          setError('email', 'emailAddressRequired');
+        } else if (!BASIC_EMAIL_REGEX.test(trimmed)) {
+          setError('email', 'emailAddressInvalid');
+        }
+      } else if (spec.id === 'password') {
+        if (!trimmed) setError('password', 'emailPasswordRequired');
+      } else if (spec.id === 'bankName') {
+        if (!trimmed) setError('bankName', 'bankNameRequired');
+      } else if (spec.id === 'title') {
+        if (!trimmed) {
+          const code: EntryValidationErrorCode = !isKnownBuiltIn
+            ? 'customTitleRequired'
+            : categoryId === 'diary'
+              ? 'diaryTitleRequired'
+              : categoryId === 'code'
+                ? 'codeTitleRequired'
+                : 'noteTitleRequired';
+          setError('title', code);
+        }
+      } else if (spec.id === 'content') {
+        if (!trimmed) {
+          const code: EntryValidationErrorCode = !isKnownBuiltIn
+            ? 'customContentRequired'
+            : categoryId === 'diary'
+              ? 'diaryContentRequired'
+              : 'noteContentRequired';
+          setError('content', code);
+        }
       }
-      const hasPrimaryBankNumber =
-        hasNonWhitespace(fields.accountNumber) || hasNonWhitespace(fields.cardNumber);
-      if (!hasPrimaryBankNumber) {
-        setError('accountNumber', 'bankNumberRequired');
-        setError('cardNumber', 'bankNumberRequired');
-      }
-      break;
-    }
-
-    case 'diary': {
-      if (!hasNonWhitespace(title)) {
-        setError('title', 'diaryTitleRequired');
-      }
-      if (!hasNonWhitespace(content)) {
-        setError('content', 'diaryContentRequired');
-      }
-      break;
-    }
-
-    case 'code': {
-      if (!hasNonWhitespace(title)) {
-        setError('title', 'codeTitleRequired');
-      }
-      const hasCodeOrSecret = hasNonWhitespace(fields.secretValue) || hasNonWhitespace(content);
-      if (!hasCodeOrSecret) {
-        setError('secretValue', 'codeContentOrSecretRequired');
-        setError('content', 'codeContentOrSecretRequired');
-      }
-      break;
-    }
-
-    case 'note': {
-      if (!hasNonWhitespace(title)) {
-        setError('title', 'noteTitleRequired');
-      }
-      if (!hasNonWhitespace(content)) {
-        setError('content', 'noteContentRequired');
-      }
-      break;
-    }
-
-    default: {
-      // Custom or future categories require both Title and Details / Body
-      if (!hasNonWhitespace(title)) {
-        setError('title', 'customTitleRequired');
-      }
-      if (!hasNonWhitespace(content)) {
-        setError('content', 'customContentRequired');
-      }
-      break;
     }
   }
 

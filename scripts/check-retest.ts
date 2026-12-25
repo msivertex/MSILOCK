@@ -38,6 +38,13 @@ import { TotpView } from '../src/components/TotpView';
 import { TrashView } from '../src/components/TrashView';
 import { CATEGORY_DISPLAY_ORDER } from '../src/data/categories';
 import {
+  adaptDraftForCategorySwitch,
+  buildCleanFieldsForCategory,
+  CATEGORY_FIELD_CONFIG,
+  deriveTitleForCategory,
+  getVisibleFieldIds,
+} from '../src/data/categoryFieldConfig';
+import {
   APP_VERSION,
   OWNER_FOUNDER,
   OWNER_ORGANIZATION,
@@ -45,6 +52,7 @@ import {
 } from '../src/data/appInfo';
 import { formatNumberForLanguage, getTranslations } from '../src/i18n/translations';
 import {
+  adaptCandidateForCategorySwitch,
   buildCandidatesFromAiRawItems,
   buildVaultEntriesFromAiCandidates,
   extractAiImportCandidates,
@@ -55,6 +63,7 @@ import {
   validateAiImportImageFile,
   validateAiImportTextFile,
 } from '../src/security/aiImport';
+import { normalizeRawAiImportItem } from '../src/security/aiImportShared';
 import {
   canAccessNavSectionInAuthMode,
   canAccessSettingsCategoryInAuthMode,
@@ -566,9 +575,16 @@ async function run() {
       categoryId: 'social',
       title: '',
       content: '',
-      fields: { platform: 'GitHub', username: 'dummy' },
+      fields: { platform: 'GitHub', registrationContact: 'dummy@example.test' },
     });
-    if (!okSocial.valid) throw new Error('Valid social entry failed validation');
+    if (!okSocial.valid) throw new Error('Valid social entry (email) failed validation');
+    const okSocialPhone = validateEntryInput({
+      categoryId: 'social',
+      title: 'Dummy Person',
+      content: '',
+      fields: { platform: 'Facebook', registrationContact: '+8801700000001' },
+    });
+    if (!okSocialPhone.valid) throw new Error('Valid social entry (phone) failed validation');
 
     const badEmail = validateEntryInput({ categoryId: 'email', title: '', content: '', fields: { email: 'a@b.test' } });
     if (badEmail.valid) throw new Error('Email entry without password should fail validation');
@@ -2884,7 +2900,7 @@ async function run() {
     // Source-level invariants: validation, title derivation, nested Escape guard, focus return, safe-area
     for (const pattern of [
       "focusId: customPlatformMode ? 'field-platform-custom' : 'field-platform-trigger'",
-      'derivedTitle = `${platformPart} — ${handlePart}`',
+      'deriveTitleForCategory(categoryId, title, cleanedFields)',
       'suspendEscape || platformPickerOpen || categoryPickerOpen',
       'customPlatformInputRef.current?.focus()',
       'data-platform-selector-trigger="true"',
@@ -3210,9 +3226,8 @@ async function run() {
         requiredSections: ['platform', 'account', 'secret', 'extra'],
         requiredIds: [
           'field-platform-trigger',
+          'entry-title-input',
           'field-reg-contact',
-          'field-username',
-          'field-website',
           'field-password',
           'entry-content-input',
           'entry-tags-input',
@@ -3225,9 +3240,8 @@ async function run() {
         categoryId: 'email',
         requiredSections: ['account', 'secret', 'extra'],
         requiredIds: [
+          'entry-title-input',
           'field-email-addr',
-          'field-recovery',
-          'field-phoneNumber',
           'field-password',
           'entry-content-input',
           'entry-tags-input',
@@ -3244,7 +3258,10 @@ async function run() {
           'field-accountHolder',
           'field-accountNumber',
           'field-cardNumber',
+          'field-routingNumber',
           'field-routing',
+          'field-iban',
+          'field-swiftBic',
           'field-phoneNumber',
           'field-pinOrPassword',
           'entry-content-input',
@@ -4389,7 +4406,7 @@ async function run() {
       {
         name: 'email',
         defaultCategory: 'email',
-        expectedFirstControlId: 'field-email-addr',
+        expectedFirstControlId: 'entry-title-input',
         expectedHeaderLabel: (t) => t.categories.email.name,
       },
       {
@@ -6775,7 +6792,18 @@ async function run() {
       headers?: { source: string; headers: { key: string; value: string }[] }[];
       rewrites?: { source: string; destination: string }[];
     };
-    const rewriteSource = vercelCfg.rewrites?.[0]?.source ?? '';
+    const rewrites = vercelCfg.rewrites ?? [];
+    const authRewriteIdx = rewrites.findIndex(
+      (r) => r.source === '/__/auth/:path*' && r.destination === 'https://msi-lock.firebaseapp.com/__/auth/:path*'
+    );
+    const privacyRewriteIdx = rewrites.findIndex(
+      (r) => r.source === '/privacy' && r.destination === '/privacy.html'
+    );
+    const termsRewriteIdx = rewrites.findIndex(
+      (r) => r.source === '/terms' && r.destination === '/terms.html'
+    );
+    const spaFallbackIdx = rewrites.findIndex((r) => r.destination === '/index.html');
+    const rewriteSource = spaFallbackIdx >= 0 ? rewrites[spaFallbackIdx].source : '';
     const rewriteRegex = new RegExp(`^${rewriteSource}$`);
     const globalHeaders = vercelCfg.headers?.find((h) => h.source === '/(.*)')?.headers ?? [];
     const vercelCsp = globalHeaders.find((h) => h.key === 'Content-Security-Policy')?.value ?? '';
@@ -6784,6 +6812,11 @@ async function run() {
       '/api',
       '/api/ai-import/status',
       '/api/ai-import/photo',
+      '/__/auth/handler',
+      '/privacy',
+      '/privacy.html',
+      '/terms',
+      '/terms.html',
       '/assets/index-abc.js',
       '/sw.js',
       '/manifest.webmanifest',
@@ -6797,14 +6830,23 @@ async function run() {
       vercelCfg.buildCommand !== 'npm run build' ||
       vercelCfg.outputDirectory !== 'dist' ||
       vercelCfg.framework !== 'vite' ||
+      authRewriteIdx < 0 ||
+      privacyRewriteIdx < 0 ||
+      termsRewriteIdx < 0 ||
+      spaFallbackIdx < 0 ||
+      authRewriteIdx >= spaFallbackIdx ||
+      privacyRewriteIdx >= spaFallbackIdx ||
+      termsRewriteIdx >= spaFallbackIdx ||
       mustNotRewrite.some((p) => rewriteRegex.test(p)) ||
       mustRewrite.some((p) => !rewriteRegex.test(p)) ||
+      !vercelCsp.includes('https://msi-lock.firebaseapp.com') ||
+      vercelCsp.includes('lateral-sandbox') ||
       !vercelCsp.includes('https://identitytoolkit.googleapis.com') ||
       !vercelCsp.includes('https://firestore.googleapis.com') ||
       !vercelCsp.includes('https://accounts.google.com') ||
       vercelCoop !== 'same-origin-allow-popups'
     ) {
-      throw new Error('vercel.json rewrite swallowed /api/* or static asset, or missing Firebase CSP / COOP allow-popups');
+      throw new Error('vercel.json rewrite swallowed /api/*, /__/auth/*, /privacy, /terms, or static asset, or missing Firebase CSP / COOP allow-popups');
     }
 
     const pkgJson = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as {
@@ -7066,16 +7108,16 @@ async function run() {
       throw new Error('Extended EN/BN email label variants failed');
     }
 
-    // 3) Username labels (EN/BN)
+    // 3) Username labels (EN/BN) — label stripped cleanly; maps to Social registrationContact with zero username/website leak
     const u1 = parseSingle('Username: dummy_user');
-    if (u1.fields.username !== 'dummy_user' || u1.content !== '') {
-      throw new Error(`Username colon failed: username=${JSON.stringify(u1.fields.username)}, content=${JSON.stringify(u1.content)}`);
+    if (u1.fields.registrationContact !== 'dummy_user' || u1.fields.username !== undefined || u1.content !== '') {
+      throw new Error(`Username colon failed: fields=${JSON.stringify(u1.fields)}, content=${JSON.stringify(u1.content)}`);
     }
     assertNoLeak('u1', u1.content, ['Username', 'dummy_user']);
 
     const u2 = parseSingle('ইউজারনেম - dummy_bn_user');
-    if (u2.fields.username !== 'dummy_bn_user' || u2.content !== '') {
-      throw new Error(`Bangla username hyphen failed: username=${JSON.stringify(u2.fields.username)}, content=${JSON.stringify(u2.content)}`);
+    if (u2.fields.registrationContact !== 'dummy_bn_user' || u2.fields.username !== undefined || u2.content !== '') {
+      throw new Error(`Bangla username hyphen failed: fields=${JSON.stringify(u2.fields)}, content=${JSON.stringify(u2.content)}`);
     }
     assertNoLeak('u2', u2.content, ['ইউজারনেম', 'dummy_bn_user']);
 
@@ -7084,10 +7126,10 @@ async function run() {
     const u5 = parseSingle('ইউজার নেম: dummy_bn_space');
     const u6 = parseSingle('ব্যবহারকারীর নাম — dummy_bn_full');
     if (
-      u3.fields.username !== 'dummy_two_word' || u3.content !== '' ||
-      u4.fields.username !== 'dummy_short_user' || u4.content !== '' ||
-      u5.fields.username !== 'dummy_bn_space' || u5.content !== '' ||
-      u6.fields.username !== 'dummy_bn_full' || u6.content !== ''
+      u3.fields.registrationContact !== 'dummy_two_word' || u3.content !== '' ||
+      u4.fields.registrationContact !== 'dummy_short_user' || u4.content !== '' ||
+      u5.fields.registrationContact !== 'dummy_bn_space' || u5.content !== '' ||
+      u6.fields.registrationContact !== 'dummy_bn_full' || u6.content !== ''
     ) {
       throw new Error('Extended EN/BN username label variants failed');
     }
@@ -7102,16 +7144,20 @@ async function run() {
       'Ordinary note line kept safely in notes',
     ].join('\n');
     const mixedCand = parseSingle(mixedBlock);
+    const mixedContactConflict = mixedCand.fieldConflicts.find((c) => c.field === 'registrationContact');
     if (
+      mixedCand.categoryId !== 'social' ||
       mixedCand.title !== 'Demo Portal Account' ||
-      mixedCand.fields.website !== 'https://demo.example.com/login' ||
-      mixedCand.fields.email !== 'dummy@example.com' ||
-      mixedCand.fields.username !== 'dummy_bn_user' ||
+      mixedCand.fields.registrationContact !== 'dummy@example.com' ||
+      !mixedContactConflict?.values.includes('dummy@example.com') ||
+      !mixedContactConflict?.values.includes('dummy_bn_user') ||
+      mixedCand.fields.username !== undefined ||
+      mixedCand.fields.website !== undefined ||
       mixedCand.fields.password !== 'dummyPass-456:x' ||
       mixedCand.content !== 'Ordinary note line kept safely in notes'
     ) {
       throw new Error(
-        `Multi-line mixed block failed: title=${JSON.stringify(mixedCand.title)}, fields=${JSON.stringify(mixedCand.fields)}, content=${JSON.stringify(mixedCand.content)}`
+        `Multi-line mixed block failed: title=${JSON.stringify(mixedCand.title)}, fields=${JSON.stringify(mixedCand.fields)}, conflicts=${JSON.stringify(mixedCand.fieldConflicts)}, content=${JSON.stringify(mixedCand.content)}`
       );
     }
     assertNoLeak('mixedBlock', mixedCand.content, [
@@ -7176,13 +7222,17 @@ async function run() {
       [],
       []
     );
+    const jsonCand0 = labelledJsonRes.ok ? labelledJsonRes.candidates[0] : null;
+    const jsonContactConflict = jsonCand0?.fieldConflicts.find((c) => c.field === 'registrationContact');
     if (
       !labelledJsonRes.ok ||
       labelledJsonRes.candidates.length !== 1 ||
-      labelledJsonRes.candidates[0].fields.email !== 'dummy.json@example.com' ||
-      labelledJsonRes.candidates[0].fields.username !== 'dummy_json_user' ||
-      labelledJsonRes.candidates[0].fields.password !== 'dummyJson-1:2' ||
-      labelledJsonRes.candidates[0].content !== 'Keep json ordinary note'
+      !jsonCand0 ||
+      jsonCand0.fields.registrationContact !== 'dummy.json@example.com' ||
+      !jsonContactConflict?.values.includes('dummy_json_user') ||
+      jsonCand0.fields.username !== undefined ||
+      jsonCand0.fields.password !== 'dummyJson-1:2' ||
+      jsonCand0.content !== 'Keep json ordinary note'
     ) {
       throw new Error(
         `JSON labelled normalization failed: ${JSON.stringify(labelledJsonRes.ok ? labelledJsonRes.candidates : labelledJsonRes.code)}`
@@ -7222,18 +7272,23 @@ async function run() {
     }
     const aiA = aiOutcome.candidates[0];
     const aiB = aiOutcome.candidates[1];
+    const aiAConflict = aiA.fieldConflicts.find((c) => c.field === 'registrationContact');
+    const aiBConflict = aiB.fieldConflicts.find((c) => c.field === 'registrationContact');
     if (
-      aiA.fields.email !== 'dummy.ai@example.com' ||
-      aiA.fields.username !== 'dummy_ai_user' ||
+      aiA.fields.registrationContact !== 'dummy.ai@example.com' ||
+      !aiAConflict?.values.includes('dummy_ai_user') ||
+      aiA.fields.username !== undefined ||
+      aiA.fields.website !== undefined ||
       aiA.fields.password !== 'dummyAiPass-456:x' ||
       aiA.content !== 'Keep ordinary photo note A' ||
-      aiB.fields.email !== 'dummy.notes@example.com' ||
-      aiB.fields.username !== 'dummy_notes_user' ||
+      aiB.fields.registrationContact !== 'dummy.notes@example.com' ||
+      !aiBConflict?.values.includes('dummy_notes_user') ||
+      aiB.fields.username !== undefined ||
       aiB.fields.password !== 'dummyNotesPass-9:0' ||
       aiB.content !== 'Keep ordinary photo note B'
     ) {
       throw new Error(
-        `AI photo normalization failed: A=${JSON.stringify({ fields: aiA.fields, content: aiA.content })}, B=${JSON.stringify({ fields: aiB.fields, content: aiB.content })}`
+        `AI photo normalization failed: A=${JSON.stringify({ fields: aiA.fields, conflicts: aiA.fieldConflicts, content: aiA.content })}, B=${JSON.stringify({ fields: aiB.fields, conflicts: aiB.fieldConflicts, content: aiB.content })}`
       );
     }
     assertNoLeak('aiA', aiA.content, ['Password', 'dummyExtraLeak', 'dummyAiPass-456:x']);
@@ -7277,16 +7332,19 @@ async function run() {
       throw new Error(`Smart test 1 expected 1 candidate, got ${t1.ok ? t1.candidates.length : t1.code}`);
     }
     const c1 = t1.candidates[0];
+    const c1ContactConflict = c1.fieldConflicts.find((fc) => fc.field === 'registrationContact');
     if (
       c1.categoryId !== 'social' ||
       c1.fields.platform !== 'Facebook' ||
-      c1.fields.username !== 'dummy.fb.user' ||
-      c1.fields.email !== 'dummy@example.com' ||
+      c1.fields.registrationContact !== 'dummy@example.com' ||
+      !c1ContactConflict?.values.includes('dummy@example.com') ||
+      !c1ContactConflict?.values.includes('dummy.fb.user') ||
+      c1.fields.username !== undefined ||
+      c1.fields.website !== undefined ||
       c1.fields.password !== 'dummyPass-1:x' ||
-      !c1.fields.website?.includes('facebook.com') ||
       c1.content !== 'extra note here'
     ) {
-      throw new Error(`Smart test 1 mismatch: ${JSON.stringify({ cat: c1.categoryId, fields: c1.fields, content: c1.content })}`);
+      throw new Error(`Smart test 1 mismatch: ${JSON.stringify({ cat: c1.categoryId, fields: c1.fields, conflicts: c1.fieldConflicts, content: c1.content })}`);
     }
     assertSmartNoLeak('smart-t1', c1.content, ['dummy.fb.user', 'dummy@example.com', 'dummyPass-1:x', 'Email', 'Password']);
 
@@ -7303,8 +7361,9 @@ async function run() {
       !t1Url.ok ||
       t1Url.candidates[0].categoryId !== 'social' ||
       t1Url.candidates[0].fields.platform !== 'Facebook' ||
-      t1Url.candidates[0].fields.username !== 'dummy.profile.handle' ||
-      t1Url.candidates[0].fields.website !== 'https://www.facebook.com/dummy.profile.handle' ||
+      t1Url.candidates[0].fields.registrationContact !== 'dummy.profile.handle' ||
+      t1Url.candidates[0].fields.username !== undefined ||
+      t1Url.candidates[0].fields.website !== undefined ||
       t1Url.candidates[0].fields.password !== 'dummyFbUrlPass!9' ||
       t1Url.candidates[0].content !== ''
     ) {
@@ -7329,9 +7388,10 @@ async function run() {
         c2.categoryId !== 'social' ||
         c2.fields.platform !== 'Facebook' ||
         c2.title !== 'Dummy Person' ||
-        c2.fields.email !== 'dummy@example.com' ||
+        c2.fields.registrationContact !== 'dummy@example.com' ||
         c2.fields.password !== 'dummyBnPass123' ||
-        !c2.fields.website?.includes('facebook.com') ||
+        c2.fields.website !== undefined ||
+        c2.fields.username !== undefined ||
         c2.content !== 'একটি নোট'
       ) {
         throw new Error(`Smart test 2 (${JSON.stringify(sep)}) mismatch: ${JSON.stringify({ title: c2.title, cat: c2.categoryId, fields: c2.fields, content: c2.content })}`);
@@ -7457,12 +7517,14 @@ async function run() {
     }
     const c5 = t5.candidates[0];
     if (
+      c5.categoryId !== 'email' ||
       c5.title !== 'My Dummy Workspace' ||
       c5.fields.email !== 'dummy@example.com' ||
-      c5.fields.website !== 'https://example.com/' ||
+      c5.fields.website !== undefined ||
+      c5.fields.username !== undefined ||
       c5.content !== ''
     ) {
-      throw new Error(`Smart test 5 mismatch: ${JSON.stringify({ title: c5.title, fields: c5.fields, content: c5.content })}`);
+      throw new Error(`Smart test 5 mismatch: ${JSON.stringify({ cat: c5.categoryId, title: c5.title, fields: c5.fields, content: c5.content })}`);
     }
 
     // 6) Value-on-next-line & common label typos (Passwrod:\ndummyPass999, Emial - dummy@example.com, Usrname:)
@@ -7478,14 +7540,17 @@ async function run() {
       throw new Error('Smart test 6 expected 1 candidate');
     }
     const c6 = t6.candidates[0];
+    const c6Conflict = c6.fieldConflicts.find((fc) => fc.field === 'registrationContact');
     if (
+      c6.categoryId !== 'social' ||
       c6.title !== 'Dummy Typo Portal' ||
-      c6.fields.email !== 'dummy@example.com' ||
-      c6.fields.username !== 'dummy_typo_user' ||
+      c6.fields.registrationContact !== 'dummy@example.com' ||
+      !c6Conflict?.values.includes('dummy_typo_user') ||
+      c6.fields.username !== undefined ||
       c6.fields.password !== 'dummyPass999' ||
       c6.content !== 'Keep ordinary line'
     ) {
-      throw new Error(`Smart test 6 mismatch: ${JSON.stringify({ title: c6.title, fields: c6.fields, content: c6.content })}`);
+      throw new Error(`Smart test 6 mismatch: ${JSON.stringify({ cat: c6.categoryId, title: c6.title, fields: c6.fields, conflicts: c6.fieldConflicts, content: c6.content })}`);
     }
     assertSmartNoLeak('smart-t6', c6.content, ['dummyPass999', 'dummy@example.com', 'dummy_typo_user', 'Passwrod', 'Emial']);
 
@@ -7515,13 +7580,19 @@ async function run() {
       throw new Error(`Smart test 7 expected 2 candidates`);
     }
     const [pFb, pBank] = t7Outcome.candidates;
+    const pFbConflict = pFb.fieldConflicts.find((fc) => fc.field === 'registrationContact');
     if (
       pFb.categoryId !== 'social' ||
       pFb.fields.platform !== 'Facebook' ||
-      pFb.fields.username !== 'dummy.photo.fb' ||
-      pFb.fields.email !== 'dummy.photo@example.com' ||
+      pFb.fields.registrationContact !== 'dummy.photo@example.com' ||
+      !pFbConflict?.values.includes('dummy.photo@example.com') ||
+      !pFbConflict?.values.includes('+8801700000001') ||
+      !pFbConflict?.values.includes('dummy.photo.fb') ||
+      pFb.fields.username !== undefined ||
+      pFb.fields.email !== undefined ||
+      pFb.fields.phoneNumber !== undefined ||
+      pFb.fields.website !== undefined ||
       pFb.fields.password !== 'dummyPhotoPass-1:2' ||
-      pFb.fields.phoneNumber !== '+8801700000001' ||
       pFb.content !== 'Only genuine photo note' ||
       pBank.categoryId !== 'bank' ||
       pBank.fields.bankName !== 'Dummy Photo Bank' ||
@@ -7552,11 +7623,17 @@ async function run() {
       [],
       []
     );
+    const t8FbConflict = t8Txt.ok
+      ? t8Txt.candidates[0]?.fieldConflicts.find((fc) => fc.field === 'registrationContact')
+      : undefined;
     if (
       !t8Txt.ok ||
       t8Txt.candidates.length !== 2 ||
       t8Txt.candidates[0].categoryId !== 'social' ||
-      t8Txt.candidates[0].fields.username !== 'dummy.txt.fb' ||
+      t8Txt.candidates[0].fields.platform !== 'Facebook' ||
+      t8Txt.candidates[0].fields.registrationContact !== 'dummy.one@example.com' ||
+      !t8FbConflict?.values.includes('dummy.txt.fb') ||
+      t8Txt.candidates[0].fields.username !== undefined ||
       t8Txt.candidates[0].fields.password !== 'dummyTxtPass1' ||
       t8Txt.candidates[0].content !== 'txt note 1' ||
       t8Txt.candidates[1].categoryId !== 'bank' ||
@@ -7716,6 +7793,506 @@ async function run() {
   } catch (err) {
     record(
       'Batch 17: Add Old Document Smart Agent (Messy Text, EN/BN FB & Bank, Files, Photo, Conflicts & Smart API)',
+      false,
+      String(err)
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Batch 18: Category-Specific Fields Single Source of Truth
+  // (Review + Manual Entry/Edit + Switching + Validation + Conflicts + Save Payloads + Backward Compatibility)
+  // ---------------------------------------------------------------------------
+  try {
+    const expectedFieldOrder: Record<VaultEntry['categoryId'], string[]> = {
+      email: ['title', 'email', 'password', 'content'],
+      social: ['platform', 'title', 'registrationContact', 'password', 'content'],
+      bank: [
+        'bankName',
+        'accountHolder',
+        'accountNumber',
+        'cardNumber',
+        'routingNumber',
+        'routingOrBranch',
+        'iban',
+        'swiftBic',
+        'phoneNumber',
+        'pinOrPassword',
+        'content',
+      ],
+      code: ['title', 'codeLanguage', 'secretValue', 'content'],
+      diary: ['title', 'entryDate', 'mood', 'content'],
+      note: ['title', 'content'],
+    };
+
+    const extractAttrSequence = (html: string, attrName: string): string[] => {
+      const regex = new RegExp(`${attrName}="([^"]+)"`, 'g');
+      const seq: string[] = [];
+      let m: RegExpExecArray | null;
+      while ((m = regex.exec(html)) !== null) {
+        seq.push(m[1]);
+      }
+      return seq;
+    };
+
+    // 1) Shared config + EntryModal + AiImportPanel exact field lists & exact visual order (EN & BN)
+    for (const [catId, expectedIds] of Object.entries(expectedFieldOrder) as Array<
+      [VaultEntry['categoryId'], string[]]
+    >) {
+      const cfgIds = [...getVisibleFieldIds(catId)];
+      if (JSON.stringify(cfgIds) !== JSON.stringify(expectedIds)) {
+        throw new Error(
+          `CATEGORY_FIELD_CONFIG[${catId}] order mismatch: got ${JSON.stringify(cfgIds)}, expected ${JSON.stringify(expectedIds)}`
+        );
+      }
+
+      const dummyCandidate = {
+        id: `b18-${catId}`,
+        included: true,
+        categoryId: catId,
+        title: catId === 'social' ? 'Dummy Profile' : `Dummy ${catId} Name`,
+        fields:
+          catId === 'email'
+            ? { email: 'dummy.email@example.com', password: 'dummyEmailPass!1' }
+            : catId === 'social'
+              ? {
+                  platform: 'Facebook',
+                  registrationContact: '+8801700000009',
+                  password: 'dummySocialPass!1',
+                }
+              : catId === 'bank'
+                ? {
+                    bankName: 'Dummy Bank Ltd',
+                    accountHolder: 'Dummy Holder',
+                    accountNumber: '000111222333',
+                    cardNumber: '4000000000000001',
+                    routingNumber: '021000021',
+                    routingOrBranch: 'Dummy Branch',
+                    iban: 'GB29NWBK60161331926819',
+                    swiftBic: 'DUMMYBDDH',
+                    phoneNumber: '+8801700000002',
+                    pinOrPassword: 'dummyBankPin!1',
+                  }
+                : catId === 'code'
+                  ? { codeLanguage: 'TypeScript', secretValue: 'dummy_tok_123456' }
+                  : catId === 'diary'
+                    ? { entryDate: '2026-12-25', mood: 'Calm' }
+                    : {},
+        content: `Dummy ${catId} note`,
+        isDuplicate: false,
+        duplicateReasons: [],
+        isUncertain: false,
+        uncertaintyReasons: [],
+        fieldConflicts: [],
+        hasConflicts: false,
+        sourceIndex: 0,
+      };
+
+      for (const [lang, tr] of [
+        ['en', en],
+        ['bn', bn],
+      ] as const) {
+        const reviewHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(AiImportPanel, {
+              t: tr,
+              language: lang,
+              existingEntries: [],
+              onImportEntries: async () => ({ ok: true, added: 0 }),
+              initialCandidates: [dummyCandidate],
+            })
+          )
+        );
+        const reviewOrder = extractAttrSequence(reviewHtml, 'data-ai-review-field');
+        if (JSON.stringify(reviewOrder) !== JSON.stringify(expectedIds)) {
+          throw new Error(
+            `[${lang}] AiImportPanel review field order mismatch for ${catId}: got ${JSON.stringify(reviewOrder)}, expected ${JSON.stringify(expectedIds)}`
+          );
+        }
+
+        const entryHtml = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(EntryModal, {
+              t: tr,
+              language: lang,
+              entry: null,
+              defaultCategory: catId,
+              customCategories: [customCat],
+              allEntries: [],
+              totpAccounts: [],
+              existingTags: [],
+              initialMode: 'edit',
+              onCopy: noopAsync,
+              onCopyTotpCode: noopAsync,
+              onClose: noop,
+              onSave: noopAsync,
+              onDelete: noopAsync,
+            })
+          )
+        );
+        const entryOrder = extractAttrSequence(entryHtml, 'data-entry-field');
+        if (JSON.stringify(entryOrder) !== JSON.stringify(expectedIds)) {
+          throw new Error(
+            `[${lang}] EntryModal field order mismatch for ${catId}: got ${JSON.stringify(entryOrder)}, expected ${JSON.stringify(expectedIds)}`
+          );
+        }
+
+        // Email: strictly NEVER show Username, Website, Recovery, or Phone in review or entry
+        if (catId === 'email') {
+          for (const forbidden of ['field-username', 'field-website', 'field-recovery', 'field-phoneNumber', 'ai-cand-user', 'ai-cand-web']) {
+            if (entryHtml.includes(forbidden) || reviewHtml.includes(forbidden)) {
+              throw new Error(`[${lang}] Email form leaked forbidden field token: ${forbidden}`);
+            }
+          }
+          if (
+            !reviewHtml.includes(tr.fieldName) ||
+            !reviewHtml.includes(tr.fieldEmail) ||
+            !reviewHtml.includes(tr.fieldPassword) ||
+            !reviewHtml.includes(tr.extraNotesLabel)
+          ) {
+            throw new Error(`[${lang}] Email review missing required EN/BN labels`);
+          }
+        }
+
+        // Social / Facebook: editable Platform=Facebook + single Phone or email field; NEVER Username/Website/separate Phone or Email
+        if (catId === 'social') {
+          for (const forbidden of ['field-username', 'field-website', 'field-email-addr', 'field-phoneNumber']) {
+            if (entryHtml.includes(forbidden) || reviewHtml.includes(forbidden)) {
+              throw new Error(`[${lang}] Social form leaked forbidden field token: ${forbidden}`);
+            }
+          }
+          if (
+            !reviewHtml.includes('value="Facebook"') ||
+            !reviewHtml.includes('list="ai-social-platform-presets"') ||
+            !reviewHtml.includes(tr.fieldPlatform) ||
+            !reviewHtml.includes(tr.fieldName) ||
+            !reviewHtml.includes(tr.fieldPhoneOrEmail) ||
+            !entryHtml.includes(tr.fieldPlatform) ||
+            !entryHtml.includes(tr.fieldName) ||
+            !entryHtml.includes(tr.fieldPhoneOrEmail)
+          ) {
+            throw new Error(`[${lang}] Social review/entry missing editable Facebook platform or EN/BN Phone or email label`);
+          }
+        }
+      }
+    }
+
+    // 1b) Custom category uses Note fields only (['title', 'content'])
+    for (const [lang, tr] of [
+      ['en', en],
+      ['bn', bn],
+    ] as const) {
+      const customEntryHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(EntryModal, {
+            t: tr,
+            language: lang,
+            entry: null,
+            defaultCategory: 'note',
+            defaultCustomCategoryId: customCat.id,
+            customCategories: [customCat],
+            allEntries: [],
+            totpAccounts: [],
+            existingTags: [],
+            initialMode: 'edit',
+            onCopy: noopAsync,
+            onCopyTotpCode: noopAsync,
+            onClose: noop,
+            onSave: noopAsync,
+            onDelete: noopAsync,
+          })
+        )
+      );
+      const customOrder = extractAttrSequence(customEntryHtml, 'data-entry-field');
+      if (JSON.stringify(customOrder) !== JSON.stringify(['title', 'content'])) {
+        throw new Error(`[${lang}] Custom category EntryModal order mismatch: ${JSON.stringify(customOrder)}`);
+      }
+    }
+
+    // 2) Email parser & conflict mapping:
+    //    (a) email-shaped username with empty email -> maps to email, no username
+    const emailFromUser = buildCandidatesFromAiRawItems(
+      [
+        normalizeRawAiImportItem({
+          explicitCategory: 'email',
+          title: 'Dummy Mail Box',
+          username: 'dummy.from.user@example.com',
+          password: 'dummyMailPass!1',
+          website: 'https://mail.example.com',
+        }),
+      ],
+      [],
+      []
+    );
+    if (
+      !emailFromUser.ok ||
+      emailFromUser.candidates.length !== 1 ||
+      emailFromUser.candidates[0].categoryId !== 'email' ||
+      emailFromUser.candidates[0].fields.email !== 'dummy.from.user@example.com' ||
+      emailFromUser.candidates[0].fields.username !== undefined ||
+      emailFromUser.candidates[0].fields.website !== undefined ||
+      emailFromUser.candidates[0].content !== ''
+    ) {
+      throw new Error(`Email-shaped username promotion failed: ${JSON.stringify(emailFromUser)}`);
+    }
+
+    //    (b) Email with email + different email-shaped username + website -> email conflict (NOT username), website omitted and NOT put into Notes
+    const emailConflictRes = buildCandidatesFromAiRawItems(
+      [
+        normalizeRawAiImportItem({
+          explicitCategory: 'email',
+          title: 'Dummy Mail Conflict',
+          email: 'primary.dummy@example.com',
+          username: 'secondary.dummy@example.com',
+          password: 'dummyMailPass!2',
+          website: 'https://webmail.example.com',
+          content: 'Keep only genuine note',
+        }),
+      ],
+      [],
+      []
+    );
+    const emailConfCand = emailConflictRes.ok ? emailConflictRes.candidates[0] : null;
+    const emailConfPicker = emailConfCand?.fieldConflicts.find((c) => c.field === 'email');
+    if (
+      !emailConfCand ||
+      emailConfCand.categoryId !== 'email' ||
+      emailConfCand.fields.email !== 'primary.dummy@example.com' ||
+      emailConfCand.fields.username !== undefined ||
+      emailConfCand.fields.website !== undefined ||
+      !emailConfPicker?.values.includes('primary.dummy@example.com') ||
+      !emailConfPicker?.values.includes('secondary.dummy@example.com') ||
+      emailConfCand.fieldConflicts.some((c) => c.field === 'username') ||
+      emailConfCand.content !== 'Keep only genuine note' ||
+      emailConfCand.content.includes('webmail.example.com')
+    ) {
+      throw new Error(`Email conflict / website omission failed: ${JSON.stringify(emailConfCand)}`);
+    }
+    const emailConfHtml = unescapeHtml(
+      renderToStaticMarkup(
+        React.createElement(AiImportPanel, {
+          t: en,
+          language: 'en',
+          existingEntries: [],
+          onImportEntries: async () => ({ ok: true, added: 0 }),
+          initialCandidates: [emailConfCand],
+        })
+      )
+    );
+    if (
+      !emailConfHtml.includes('data-ai-conflict-picker="email"') ||
+      emailConfHtml.includes('data-ai-conflict-picker="username"')
+    ) {
+      throw new Error('Email review conflict picker rendered wrong field');
+    }
+
+    // 3) Social / Facebook with BOTH dummy phone AND dummy email -> single registrationContact conflict picker, works for phone-only AND email-only
+    const fbPhoneOnly = extractAiImportCandidates(
+      {
+        kind: 'paste',
+        text: 'Facebook\nName - Dummy Phone User\nPhone: +8801700000009\nPassword - dummyFbPhonePass!1',
+      },
+      [],
+      []
+    );
+    const fbEmailOnly = extractAiImportCandidates(
+      {
+        kind: 'paste',
+        text: 'Facebook\nName - Dummy Email User\nEmail: dummy.fb@example.com\nPassword - dummyFbEmailPass!1',
+      },
+      [],
+      []
+    );
+    const fbBoth = extractAiImportCandidates(
+      {
+        kind: 'paste',
+        text: 'Facebook\nName - Dummy Dual User\nEmail: dummy.dual@example.com\nPhone: +8801700000008\nPassword - dummyDualPass!1',
+      },
+      [],
+      []
+    );
+    const fbBothCand = fbBoth.ok ? fbBoth.candidates[0] : null;
+    const fbBothConflict = fbBothCand?.fieldConflicts.find((c) => c.field === 'registrationContact');
+    if (
+      !fbPhoneOnly.ok ||
+      fbPhoneOnly.candidates[0].fields.platform !== 'Facebook' ||
+      fbPhoneOnly.candidates[0].fields.registrationContact !== '+8801700000009' ||
+      !fbEmailOnly.ok ||
+      fbEmailOnly.candidates[0].fields.platform !== 'Facebook' ||
+      fbEmailOnly.candidates[0].fields.registrationContact !== 'dummy.fb@example.com' ||
+      !fbBothCand ||
+      fbBothCand.fields.platform !== 'Facebook' ||
+      fbBothCand.fields.email !== undefined ||
+      fbBothCand.fields.phoneNumber !== undefined ||
+      fbBothCand.fields.username !== undefined ||
+      fbBothCand.fields.website !== undefined ||
+      !fbBothConflict?.values.includes('dummy.dual@example.com') ||
+      !fbBothConflict?.values.includes('+8801700000008')
+    ) {
+      throw new Error('Social single Phone-or-email mapping / dual-identifier conflict failed');
+    }
+    const fbBothHtml = unescapeHtml(
+      renderToStaticMarkup(
+        React.createElement(AiImportPanel, {
+          t: bn,
+          language: 'bn',
+          existingEntries: [],
+          onImportEntries: async () => ({ ok: true, added: 0 }),
+          initialCandidates: [fbBothCand],
+        })
+      )
+    );
+    if (
+      !fbBothHtml.includes('data-ai-conflict-picker="registrationContact"') ||
+      !fbBothHtml.includes('dummy.dual@example.com') ||
+      !fbBothHtml.includes('+8801700000008')
+    ) {
+      throw new Error('Social review conflict picker did not render on registrationContact');
+    }
+
+    // 4) Category switching: Email <-> Social <-> Bank <-> Note <-> Diary
+    const switchedToSocial = adaptCandidateForCategorySwitch(emailConfCand, 'social');
+    if (
+      switchedToSocial.categoryId !== 'social' ||
+      switchedToSocial.fields.registrationContact !== 'primary.dummy@example.com' ||
+      switchedToSocial.fields.email !== undefined ||
+      switchedToSocial.fields.password !== 'dummyMailPass!2' ||
+      !switchedToSocial.fieldConflicts.some((c) => c.field === 'registrationContact')
+    ) {
+      throw new Error(`Email -> Social switch failed: ${JSON.stringify(switchedToSocial)}`);
+    }
+    const switchedBackToEmail = adaptCandidateForCategorySwitch(switchedToSocial, 'email');
+    if (
+      switchedBackToEmail.categoryId !== 'email' ||
+      switchedBackToEmail.fields.email !== 'primary.dummy@example.com' ||
+      switchedBackToEmail.fields.registrationContact !== undefined ||
+      switchedBackToEmail.fields.platform !== undefined ||
+      !switchedBackToEmail.fieldConflicts.some((c) => c.field === 'email')
+    ) {
+      throw new Error(`Social -> Email switch failed: ${JSON.stringify(switchedBackToEmail)}`);
+    }
+    const switchedToBank = adaptCandidateForCategorySwitch(switchedBackToEmail, 'bank');
+    if (
+      switchedToBank.categoryId !== 'bank' ||
+      switchedToBank.fields.bankName !== 'Dummy Mail Conflict' ||
+      switchedToBank.fields.pinOrPassword !== 'dummyMailPass!2' ||
+      switchedToBank.fields.email !== undefined ||
+      switchedToBank.fields.password !== undefined
+    ) {
+      throw new Error(`Email -> Bank switch failed: ${JSON.stringify(switchedToBank)}`);
+    }
+    const switchedToNote = adaptCandidateForCategorySwitch(switchedToBank, 'note');
+    if (
+      switchedToNote.categoryId !== 'note' ||
+      Object.keys(switchedToNote.fields).length !== 0 ||
+      switchedToNote.fieldConflicts.length !== 0
+    ) {
+      throw new Error(`Bank -> Note switch should clear inapplicable fields & conflicts: ${JSON.stringify(switchedToNote)}`);
+    }
+    const diarySwitch = adaptDraftForCategorySwitch(
+      'note',
+      'diary',
+      { title: 'Dummy Day', content: 'Dummy journal', fields: {} },
+      { defaultDiaryDate: '2026-12-25', pruneToAllowedFields: true }
+    );
+    if (diarySwitch.fields.entryDate !== '2026-12-25') {
+      throw new Error('Note -> Diary switch did not populate default diary date');
+    }
+
+    // 5) Save payloads omit inapplicable/empty fields for new entries, AND preserve hidden legacy fields when editing same category
+    const savedEntries = buildVaultEntriesFromAiCandidates([emailConfCand, fbBothCand, switchedToNote]);
+    const savedEmailKeys = Object.keys(savedEntries[0].fields).sort();
+    const savedSocialKeys = Object.keys(savedEntries[1].fields).sort();
+    const savedNoteKeys = Object.keys(savedEntries[2].fields);
+    if (
+      JSON.stringify(savedEmailKeys) !== JSON.stringify(['email', 'password']) ||
+      JSON.stringify(savedSocialKeys) !== JSON.stringify(['password', 'platform', 'registrationContact']) ||
+      savedNoteKeys.length !== 0
+    ) {
+      throw new Error(
+        `New save payloads leaked inapplicable fields: email=${JSON.stringify(savedEmailKeys)}, social=${JSON.stringify(savedSocialKeys)}, note=${JSON.stringify(savedNoteKeys)}`
+      );
+    }
+
+    const legacyEmailEntry: VaultEntry = {
+      ...entry1,
+      id: 'legacy-email-1',
+      categoryId: 'email',
+      title: 'Legacy Mail',
+      fields: {
+        email: 'legacy@example.com',
+        password: 'legacyPass!1',
+        website: 'https://legacy-mail.example.com',
+        recoveryInfo: 'legacy-backup@example.com',
+        phoneNumber: '+8801700000099',
+      },
+    };
+    // Editing same category preserves hidden legacy fields untouched
+    const sameCatSaved = buildCleanFieldsForCategory(
+      'email',
+      { email: 'updated.legacy@example.com', password: 'legacyPass!1' },
+      { existingEntry: legacyEmailEntry, preserveHiddenIfSameCategory: true }
+    );
+    if (
+      sameCatSaved.email !== 'updated.legacy@example.com' ||
+      sameCatSaved.website !== 'https://legacy-mail.example.com' ||
+      sameCatSaved.recoveryInfo !== 'legacy-backup@example.com' ||
+      sameCatSaved.phoneNumber !== '+8801700000099'
+    ) {
+      throw new Error(`Backward-compat same-category edit dropped legacy hidden fields: ${JSON.stringify(sameCatSaved)}`);
+    }
+    // Explicitly changing category omits inapplicable legacy fields
+    const changedCatSaved = buildCleanFieldsForCategory(
+      'social',
+      { platform: 'Facebook', registrationContact: 'updated.legacy@example.com', password: 'legacyPass!1' },
+      { existingEntry: legacyEmailEntry, preserveHiddenIfSameCategory: true }
+    );
+    if (
+      changedCatSaved.website !== undefined ||
+      changedCatSaved.recoveryInfo !== undefined ||
+      changedCatSaved.phoneNumber !== undefined ||
+      changedCatSaved.email !== undefined ||
+      changedCatSaved.registrationContact !== 'updated.legacy@example.com'
+    ) {
+      throw new Error(`Category-change save should omit inapplicable legacy fields: ${JSON.stringify(changedCatSaved)}`);
+    }
+
+    // 6) Zero console.* secret logging across category-field / parser / form modules
+    for (const relPath of [
+      'src/data/categoryFieldConfig.ts',
+      'src/security/entryValidation.ts',
+      'src/security/aiImport.ts',
+      'src/security/aiImportShared.ts',
+      'src/components/AiImportPanel.tsx',
+      'src/components/EntryModal.tsx',
+    ]) {
+      const src = readFileSync(resolve(process.cwd(), relPath), 'utf8');
+      if (/\bconsole\.(log|debug|info|warn|error)\s*\(/.test(src)) {
+        throw new Error(`Forbidden console.* call detected in ${relPath}`);
+      }
+    }
+
+    // 7) Verify Bank validation remains 100% unchanged
+    const badBankNoNum = validateEntryInput({ categoryId: 'bank', title: '', content: '', fields: { bankName: 'Dummy Bank' } });
+    const okBankCard = validateEntryInput({ categoryId: 'bank', title: '', content: '', fields: { bankName: 'Dummy Bank', cardNumber: '4000000000000001' } });
+    const okDerivedSocialTitle = deriveTitleForCategory('social', '', { platform: 'Facebook', registrationContact: '+8801700000009' });
+    if (
+      badBankNoNum.valid ||
+      badBankNoNum.firstErrorField !== 'accountNumber' ||
+      !okBankCard.valid ||
+      okDerivedSocialTitle !== 'Facebook — +8801700000009' ||
+      CATEGORY_FIELD_CONFIG.bank.fields.length !== 11
+    ) {
+      throw new Error('Bank validation or Social title derivation invariant failed');
+    }
+
+    record(
+      'Batch 18: Category-Specific Fields Single Source of Truth (Review + Entry + Switching + Conflicts + Save Payloads)',
+      true,
+      'Verified exact field matrix & order across config, AiImportPanel & EntryModal (EN/BN) for all 6 built-in + custom categories, zero Username/Website on Email, editable Facebook Platform + single Phone or email on Social, Bank 100% unchanged, category switching, email/social conflict pickers, clean save payloads, legacy hidden-field preservation, and zero console.* logging'
+    );
+  } catch (err) {
+    record(
+      'Batch 18: Category-Specific Fields Single Source of Truth (Review + Entry + Switching + Conflicts + Save Payloads)',
       false,
       String(err)
     );

@@ -89,6 +89,17 @@ export function isFirebaseConfigured(): boolean {
   );
 }
 
+const PRODUCTION_AUTH_HOST = 'msilock.vercel.app';
+
+export function resolveFirebaseAuthDomain(
+  hostname: string | undefined = typeof window !== 'undefined' ? window.location.hostname : undefined
+): string {
+  if (hostname === PRODUCTION_AUTH_HOST) {
+    return PRODUCTION_AUTH_HOST;
+  }
+  return firebaseConfig.authDomain || '';
+}
+
 export function getFirebaseProjectInfo(): {
   projectId: string;
   authDomain: string;
@@ -96,7 +107,7 @@ export function getFirebaseProjectInfo(): {
 } {
   return {
     projectId: firebaseConfig.projectId || '',
-    authDomain: firebaseConfig.authDomain || '',
+    authDomain: resolveFirebaseAuthDomain(),
     firestoreDatabaseId: firebaseConfig.firestoreDatabaseId || '',
   };
 }
@@ -111,7 +122,11 @@ function ensureFirebaseServices(): { app: FirebaseApp; auth: Auth; db: Firestore
     return null;
   }
   if (!cachedApp) {
-    cachedApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+    const runtimeConfig = {
+      ...firebaseConfig,
+      authDomain: resolveFirebaseAuthDomain(),
+    };
+    cachedApp = getApps().length > 0 ? getApp() : initializeApp(runtimeConfig);
   }
   if (!cachedAuth) {
     cachedAuth = getAuth(cachedApp);

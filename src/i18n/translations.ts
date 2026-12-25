@@ -227,6 +227,11 @@ export interface Translations {
   platformPickerNoMatches: string;
   platformPickerCustomSubtitle: string;
   categoryPickerSheetTitle: string;
+  fieldName: string;
+  fieldEmailNamePlaceholder: string;
+  fieldSocialNamePlaceholder: string;
+  fieldPhoneOrEmail: string;
+  fieldPhoneOrEmailPlaceholder: string;
   fieldRegistrationContact: string;
   fieldRegistrationContactPlaceholder: string;
   fieldSocialHandle: string;
@@ -1239,6 +1244,7 @@ export interface Translations {
   aiImportFieldIbanLabel: string;
   aiImportFieldSwiftLabel: string;
   aiImportFieldCardNumberLabel: string;
+  aiImportValidationFixHint: string;
 }
 
 const en: Translations = {
@@ -1479,8 +1485,13 @@ const en: Translations = {
   platformPickerNoMatches: 'No matching preset — choose Other below',
   platformPickerCustomSubtitle: 'Enter any custom platform name',
   categoryPickerSheetTitle: 'Choose Category',
-  fieldRegistrationContact: 'Registered Mobile Number or Email',
-  fieldRegistrationContactPlaceholder: 'Mobile number or email used to register',
+  fieldName: 'Name',
+  fieldEmailNamePlaceholder: 'e.g. Personal Gmail, Work Email',
+  fieldSocialNamePlaceholder: 'e.g. Personal Facebook, Business Page',
+  fieldPhoneOrEmail: 'Phone or email',
+  fieldPhoneOrEmailPlaceholder: 'Phone number or email address',
+  fieldRegistrationContact: 'Phone or email',
+  fieldRegistrationContactPlaceholder: 'Phone number or email address',
   fieldSocialHandle: 'Name / Username or @handle',
   fieldSocialHandlePlaceholder: 'Profile name, username, or @handle',
   fieldUsername: 'Username / Handle',
@@ -1539,7 +1550,7 @@ const en: Translations = {
   validationFillRequiredHint: 'Fill required fields to save',
   entryValidationErrors: {
     socialPlatformRequired: 'Select a platform or enter a custom platform name.',
-    socialAccountRequired: 'Enter a registered mobile/email or a username/@handle.',
+    socialAccountRequired: 'Enter a phone number or email address.',
     emailAddressRequired: 'Enter an email address.',
     emailAddressInvalid: 'Enter a valid email address (e.g. name@example.com).',
     emailPasswordRequired: 'Enter the password for this email account.',
@@ -2825,6 +2836,7 @@ const en: Translations = {
   aiImportFieldIbanLabel: 'IBAN',
   aiImportFieldSwiftLabel: 'SWIFT / BIC',
   aiImportFieldCardNumberLabel: 'Card Number',
+  aiImportValidationFixHint: 'Please complete the highlighted required fields before saving.',
 };
 
 const bn: Translations = {
@@ -3068,8 +3080,13 @@ const bn: Translations = {
   platformPickerNoMatches: 'কোনো প্রিসেট মেলেনি — নিচে অন্যান্য বেছে নিন',
   platformPickerCustomSubtitle: 'যেকোনো কাস্টম প্ল্যাটফর্মের নাম লিখুন',
   categoryPickerSheetTitle: 'ক্যাটাগরি নির্বাচন করুন',
-  fieldRegistrationContact: 'নিবন্ধিত মোবাইল নম্বর বা ইমেইল',
-  fieldRegistrationContactPlaceholder: 'অ্যাকাউন্ট খোলার মোবাইল নম্বর বা ইমেইল',
+  fieldName: 'নাম',
+  fieldEmailNamePlaceholder: 'যেমন: পার্সোনাল জিমেইল, অফিস ইমেইল',
+  fieldSocialNamePlaceholder: 'যেমন: পার্সোনাল ফেসবুক, বিজনেস পেজ',
+  fieldPhoneOrEmail: 'ফোন বা ইমেইল',
+  fieldPhoneOrEmailPlaceholder: 'ফোন নম্বর বা ইমেইল ঠিকানা',
+  fieldRegistrationContact: 'ফোন বা ইমেইল',
+  fieldRegistrationContactPlaceholder: 'ফোন নম্বর বা ইমেইল ঠিকানা',
   fieldSocialHandle: 'নাম / ইউজারনেম বা @হ্যান্ডেল',
   fieldSocialHandlePlaceholder: 'প্রোফাইল নাম, ইউজারনেম বা @হ্যান্ডেল',
   fieldUsername: 'ইউজারনেম / হ্যান্ডেল',
@@ -3128,7 +3145,7 @@ const bn: Translations = {
   validationFillRequiredHint: 'সংরক্ষণ করতে আবশ্যক তথ্য পূরণ করুন',
   entryValidationErrors: {
     socialPlatformRequired: 'একটি প্ল্যাটফর্ম নির্বাচন করুন অথবা কাস্টম প্ল্যাটফর্মের নাম লিখুন।',
-    socialAccountRequired: 'নিবন্ধিত মোবাইল/ইমেইল অথবা ইউজারনেম/@হ্যান্ডেল দিন।',
+    socialAccountRequired: 'ফোন নম্বর বা ইমেইল ঠিকানা দিন।',
     emailAddressRequired: 'ইমেইল ঠিকানা লিখুন।',
     emailAddressInvalid: 'সঠিক ইমেইল ঠিকানা লিখুন (যেমন name@example.com)।',
     emailPasswordRequired: 'এই ইমেইল অ্যাকাউন্টের পাসওয়ার্ড দিন।',
@@ -4410,6 +4427,7 @@ const bn: Translations = {
   aiImportFieldIbanLabel: 'আইবিএএন (IBAN)',
   aiImportFieldSwiftLabel: 'সুইফট / বিআইসি',
   aiImportFieldCardNumberLabel: 'কার্ড নম্বর',
+  aiImportValidationFixHint: 'সংরক্ষণের আগে চিহ্নিত আবশ্যক ঘরগুলো পূরণ করুন।',
 };
 
 export function getTranslations(lang: AppLanguage): Translations {

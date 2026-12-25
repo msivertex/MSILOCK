@@ -120,6 +120,18 @@ async function startServer(): Promise<void> {
     }
   );
 
+  // Public static legal pages (reachable without sign-in in both Preview and production)
+  const servePublicStaticPage = (fileName: string) => (_req: Request, res: Response) => {
+    const filePath = path.resolve(__dirname, IS_PRODUCTION ? 'dist' : 'public', fileName);
+    if (fs.existsSync(filePath)) {
+      res.type('text/html; charset=utf-8').sendFile(filePath);
+    } else {
+      res.status(404).send('Not found.');
+    }
+  };
+  app.get(['/privacy', '/privacy/', '/privacy.html'], servePublicStaticPage('privacy.html'));
+  app.get(['/terms', '/terms/', '/terms.html'], servePublicStaticPage('terms.html'));
+
   if (!IS_PRODUCTION) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

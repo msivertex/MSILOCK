@@ -28,6 +28,14 @@ import {
   CATEGORY_DISPLAY_ORDER,
   CATEGORY_VISUAL_THEMES,
 } from '../data/categories';
+import {
+  adaptDraftForCategorySwitch,
+  buildCleanFieldsForCategory,
+  deriveTitleForCategory,
+  getCategoryFieldConfig,
+  getSecretFieldKeyForCategory,
+  type CategoryFieldSpec,
+} from '../data/categoryFieldConfig';
 import { getCustomCategoryIcon, getCustomCategoryTheme } from '../data/customCategoryVisuals';
 import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import { countWords, formatTimestamp, type Translations } from '../i18n/translations';
@@ -194,8 +202,11 @@ export const EntryModal: React.FC<EntryModalProps> = ({
     if (entry) {
       const next: VaultEntryFields = { ...(entry.fields ?? {}) };
       if (entry.categoryId === 'social') {
-        if (!next.registrationContact && next.email) {
-          next.registrationContact = next.email;
+        if (!next.registrationContact) {
+          const legacyContact = next.email || next.phoneNumber || next.username;
+          if (legacyContact) {
+            next.registrationContact = legacyContact;
+          }
         }
         if (next.platform) {
           next.platform = normalizeSocialPlatform(next.platform);
@@ -317,8 +328,11 @@ export const EntryModal: React.FC<EntryModalProps> = ({
       setTags(normalizeTags(entry.tags));
       const next: VaultEntryFields = { ...(entry.fields ?? {}) };
       if (entry.categoryId === 'social') {
-        if (!next.registrationContact && next.email) {
-          next.registrationContact = next.email;
+        if (!next.registrationContact) {
+          const legacyContact = next.email || next.phoneNumber || next.username;
+          if (legacyContact) {
+            next.registrationContact = legacyContact;
+          }
         }
         if (next.platform) {
           next.platform = normalizeSocialPlatform(next.platform);
@@ -459,17 +473,29 @@ export const EntryModal: React.FC<EntryModalProps> = ({
     nextCategory: VaultCategoryId,
     nextCustomCategoryId?: string
   ) => {
+    const adapted = adaptDraftForCategorySwitch(
+      categoryId,
+      nextCategory,
+      { title, content, fields },
+      { defaultDiaryDate: getTodayIso(), pruneToAllowedFields: false }
+    );
     setCategoryId(nextCategory);
     setCustomCategoryId(nextCustomCategoryId);
+    setTitle(adapted.title);
+    setContent(adapted.content);
+    setFields(adapted.fields);
+    if (nextCategory === 'social') {
+      const nextPlatform = normalizeSocialPlatform(adapted.fields.platform);
+      setCustomPlatformMode(Boolean(nextPlatform) && !isPresetSocialPlatform(nextPlatform));
+    } else {
+      setCustomPlatformMode(false);
+    }
     setShowGenerator(false);
     setPlatformPickerOpen(false);
     setCategoryPickerOpen(false);
     setPlatformSearch('');
     setHasAttemptedSubmit(false);
     setTouchedFields({});
-    if (nextCategory === 'diary' && !fields.entryDate) {
-      setFields((prev) => ({ ...prev, entryDate: getTodayIso() }));
-    }
   };
 
   const handleSelectInitialCategory = (
@@ -484,14 +510,12 @@ export const EntryModal: React.FC<EntryModalProps> = ({
     setRevealedFields((prev) => ({ ...prev, [fieldKey]: !prev[fieldKey] }));
   };
 
-  const activeSecretKey: 'password' | 'pinOrPassword' | 'secretValue' | null =
-    categoryId === 'social' || categoryId === 'email'
-      ? 'password'
-      : categoryId === 'bank'
-        ? 'pinOrPassword'
-        : categoryId === 'code'
-          ? 'secretValue'
-          : null;
+  const activeCategoryConfig = useMemo(
+    () => getCategoryFieldConfig(categoryId),
+    [categoryId]
+  );
+
+  const activeSecretKey = getSecretFieldKeyForCategory(categoryId);
 
   const activeSecretValue = activeSecretKey ? fields[activeSecretKey] ?? '' : '';
 
@@ -543,11 +567,6 @@ export const EntryModal: React.FC<EntryModalProps> = ({
     // For paired "either-or" fields, avoid flashing an error while moving between the two inputs
     if (!hasAttemptedSubmit) {
       if (
-        categoryId === 'social' &&
-        (fieldKey === 'registrationContact' || fieldKey === 'username')
-      ) {
-        shouldShow = Boolean(touchedFields.registrationContact && touchedFields.username);
-      } else if (
         categoryId === 'bank' &&
         (fieldKey === 'accountNumber' || fieldKey === 'cardNumber')
       ) {
@@ -606,35 +625,11 @@ export const EntryModal: React.FC<EntryModalProps> = ({
       return;
     }
 
-    const cleanedFields: VaultEntryFields = {};
-    (Object.keys(fields) as (keyof VaultEntryFields)[]).forEach((k) => {
-      const val = fields[k];
-      if (typeof val === 'string' && val.trim().length > 0) {
-        cleanedFields[k] =
-          k === 'password' || k === 'pinOrPassword' || k === 'secretValue' ? val : val.trim();
-      }
+    const cleanedFields = buildCleanFieldsForCategory(categoryId, fields, {
+      existingEntry: entry,
+      preserveHiddenIfSameCategory: true,
     });
-
-    // Keep social registrationContact synced cleanly without leaving stale legacy email if replaced
-    if (categoryId === 'social' && cleanedFields.registrationContact) {
-      delete cleanedFields.email;
-    }
-
-    let derivedTitle = title.trim();
-    if (categoryId === 'email') {
-      derivedTitle = cleanedFields.email || '';
-    } else if (categoryId === 'bank') {
-      derivedTitle = cleanedFields.bankName || '';
-    } else if (categoryId === 'social') {
-      const platformPart = cleanedFields.platform ?? '';
-      const handlePart =
-        cleanedFields.username || cleanedFields.registrationContact || cleanedFields.email || '';
-      if (platformPart && handlePart) {
-        derivedTitle = `${platformPart} — ${handlePart}`;
-      } else {
-        derivedTitle = platformPart || handlePart;
-      }
-    }
+    const derivedTitle = deriveTitleForCategory(categoryId, title, cleanedFields);
 
     const cleanContent = content.trim().length > 0 ? content.trimEnd() : '';
     const cleanedTags = normalizeTags(tags);
@@ -760,15 +755,6 @@ export const EntryModal: React.FC<EntryModalProps> = ({
         : categoryId === 'note'
           ? t.noteContentLabel
           : t.extraNotesLabel;
-
-  const contentPlaceholder =
-    categoryId === 'diary'
-      ? t.diaryContentPlaceholder
-      : categoryId === 'code'
-        ? t.codeContentPlaceholder
-        : categoryId === 'note'
-          ? t.noteContentPlaceholder
-          : t.extraNotesPlaceholder;
 
   const renderFieldHeader = (
     label: string,
@@ -1046,20 +1032,136 @@ export const EntryModal: React.FC<EntryModalProps> = ({
     );
   };
 
-  const titleError = getVisibleError('title');
   const platformError = getVisibleError('platform');
-  const regContactError = getVisibleError('registrationContact');
-  const usernameError = getVisibleError('username');
-  const emailError = getVisibleError('email');
-  const bankNameError = getVisibleError('bankName');
-  const contentError = getVisibleError('content');
-  const contentRequirement: 'required' | 'either' | 'optional' =
-    categoryId === 'diary' || categoryId === 'note'
-      ? 'required'
-      : categoryId === 'code'
-        ? 'either'
-        : 'optional';
-  const cleanWebsiteLabel = t.fieldWebsite.replace(/\s*\((optional|ঐচ্ছিক)\)\s*$/i, '');
+
+  const renderConfiguredField = (spec: CategoryFieldSpec): React.ReactNode => {
+    const label = spec.getLabel(t);
+    const placeholder = spec.getPlaceholder(t);
+    const fieldError = spec.validationKey ? getVisibleError(spec.validationKey) : null;
+    const errorId = `error-${spec.entryInputId}`;
+
+    if (spec.isSecret && spec.fieldKey) {
+      return (
+        <div key={spec.id} data-entry-field={spec.id}>
+          {renderSecretInput(
+            spec.fieldKey as 'password' | 'pinOrPassword' | 'secretValue',
+            label,
+            placeholder,
+            spec.requirement,
+            spec.validationKey
+          )}
+        </div>
+      );
+    }
+
+    if (spec.isMasked && spec.fieldKey) {
+      return (
+        <div key={spec.id} data-entry-field={spec.id}>
+          {renderMaskedFieldInput(
+            spec.fieldKey as 'accountNumber' | 'cardNumber' | 'phoneNumber',
+            label,
+            placeholder,
+            spec.requirement,
+            spec.validationKey
+          )}
+        </div>
+      );
+    }
+
+    if (spec.inputType === 'textarea') {
+      const isPrimaryBody = spec.entrySection !== 'extra';
+      return (
+        <div key={spec.id} data-entry-field={spec.id} className="flex flex-col">
+          {renderFieldHeader(label, spec.requirement, spec.entryInputId, Boolean(fieldError))}
+          <textarea
+            id={spec.entryInputId}
+            rows={isPrimaryBody ? 8 : 4}
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            onBlur={spec.validationKey ? () => markTouched(spec.validationKey!) : undefined}
+            placeholder={placeholder}
+            disabled={saving}
+            aria-invalid={Boolean(fieldError)}
+            aria-describedby={fieldError ? errorId : undefined}
+            className={`mt-1.5 ${
+              isPrimaryBody ? 'min-h-[180px]' : 'min-h-[110px]'
+            } w-full resize-y rounded-xl border bg-white/95 dark:bg-slate-950/65 px-3.5 py-3 ${
+              spec.mono ? 'font-mono text-base sm:text-sm placeholder:font-sans' : isPrimaryBody ? 'text-base' : 'text-base sm:text-sm'
+            } leading-relaxed text-slate-900 dark:text-slate-100 placeholder:text-slate-600 dark:placeholder:text-slate-300 focus:outline-none focus:ring-2 transition-colors ${
+              fieldError ? INPUT_ERROR_BORDER : INPUT_VALID_BORDER
+            }`}
+          />
+          {renderInlineError(errorId, fieldError)}
+        </div>
+      );
+    }
+
+    const value =
+      spec.target === 'title'
+        ? title
+        : spec.fieldKey
+          ? fields[spec.fieldKey] ?? ''
+          : '';
+    const onValueChange = (nextVal: string) => {
+      if (spec.target === 'title') {
+        setTitle(nextVal);
+      } else if (spec.fieldKey) {
+        setField(spec.fieldKey, nextVal);
+      }
+    };
+
+    const isProminentTitle =
+      spec.target === 'title' &&
+      (categoryId === 'code' || categoryId === 'diary' || categoryId === 'note');
+
+    return (
+      <div key={spec.id} data-entry-field={spec.id}>
+        {renderFieldHeader(label, spec.requirement, spec.entryInputId, Boolean(fieldError))}
+        <input
+          id={spec.entryInputId}
+          type={spec.inputType === 'platform' ? 'text' : spec.inputType}
+          autoComplete={spec.autoComplete}
+          autoFocus={spec.autoFocusInEntry}
+          value={value}
+          onChange={(e) => onValueChange(e.target.value)}
+          onBlur={spec.validationKey ? () => markTouched(spec.validationKey!) : undefined}
+          placeholder={placeholder || undefined}
+          disabled={saving}
+          aria-invalid={Boolean(fieldError)}
+          aria-describedby={fieldError ? errorId : undefined}
+          className={`${INPUT_BASE_CLASS} ${
+            spec.mono ? 'font-mono placeholder:font-sans ' : ''
+          }${isProminentTitle ? 'font-semibold placeholder:font-normal ' : ''}${
+            fieldError ? INPUT_ERROR_BORDER : INPUT_VALID_BORDER
+          }`}
+        />
+        {renderInlineError(errorId, fieldError)}
+      </div>
+    );
+  };
+
+  const renderSectionFieldList = (specs: readonly CategoryFieldSpec[]): React.ReactNode[] => {
+    const nodes: React.ReactNode[] = [];
+    for (let i = 0; i < specs.length; i += 1) {
+      const spec = specs[i];
+      if (spec.entryRowGroup) {
+        const groupName = spec.entryRowGroup;
+        const grouped: CategoryFieldSpec[] = [spec];
+        while (i + 1 < specs.length && specs[i + 1].entryRowGroup === groupName) {
+          grouped.push(specs[i + 1]);
+          i += 1;
+        }
+        nodes.push(
+          <div key={groupName} className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4">
+            {grouped.map(renderConfiguredField)}
+          </div>
+        );
+      } else {
+        nodes.push(renderConfiguredField(spec));
+      }
+    }
+    return nodes;
+  };
 
   const normalizedPlatformValue = normalizeSocialPlatform(fields.platform);
   const selectedPresetPlatform =
@@ -1384,704 +1486,186 @@ export const EntryModal: React.FC<EntryModalProps> = ({
                 </section>
               )}
 
-              {/* SOCIAL MEDIA CATEGORY */}
-              {categoryId === 'social' && (
-                <>
-                  {/* Minimal Platform Selector Card (opens Platform Sheet) */}
-                  <section id="field-platform-section" data-form-section="platform" className="space-y-1.5">
-                    <div className="px-1">
-                      {renderFieldHeader(
-                        t.fieldPlatform,
-                        'required',
-                        'field-platform-trigger',
-                        Boolean(platformError)
-                      )}
-                    </div>
-                    {(() => {
-                      const selectedStyle = selectedPresetPlatform
-                        ? getPlatformChipStyle(selectedPresetPlatform)
-                        : null;
-                      const customTypedName = (fields.platform ?? '').trim();
-                      const hasCardError = Boolean(platformError && !customPlatformMode);
-                      return (
-                        <button
-                          id="field-platform-trigger"
-                          type="button"
-                          data-platform-selector-trigger="true"
-                          aria-haspopup="dialog"
-                          aria-expanded={platformPickerOpen}
-                          aria-invalid={hasCardError}
-                          aria-describedby={platformError ? 'error-platform' : undefined}
-                          disabled={saving}
-                          onClick={() => {
-                            setPlatformSearch('');
-                            setPlatformPickerOpen(true);
-                          }}
-                          className={`msi-card group flex min-h-[58px] w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 text-left transition-all active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 disabled:opacity-60 ${
-                            hasCardError
-                              ? 'border-red-500/80 dark:border-red-400/75 ring-2 ring-red-500/15'
-                              : ''
-                          }`}
-                        >
-                          <span className="flex min-w-0 items-center gap-3">
-                            <span
-                              className={`msi-icon-tile h-10 w-10 ${
-                                selectedPresetPlatform
-                                  ? 'bg-slate-100/95 dark:bg-white/10'
-                                  : customPlatformMode
-                                    ? 'bg-teal-500/12 dark:bg-teal-400/15'
-                                    : 'bg-slate-100/85 dark:bg-white/6'
+              {/* CATEGORY-SPECIFIC FIELDS — strictly driven by CATEGORY_FIELD_CONFIG */}
+              {(() => {
+                const platformSpecs = activeCategoryConfig.fields.filter(
+                  (f) => f.entrySection === 'platform'
+                );
+                const accountSpecs = activeCategoryConfig.fields.filter(
+                  (f) => f.entrySection === 'account'
+                );
+                const secretSpecs = activeCategoryConfig.fields.filter(
+                  (f) => f.entrySection === 'secret'
+                );
+                const extraSpecs = activeCategoryConfig.fields.filter(
+                  (f) => f.entrySection === 'extra'
+                );
+
+                return (
+                  <>
+                    {/* Platform section (Social Media) */}
+                    {platformSpecs.length > 0 && (
+                      <section
+                        id="field-platform-section"
+                        data-form-section="platform"
+                        data-entry-field="platform"
+                        className="space-y-1.5"
+                      >
+                        <div className="px-1">
+                          {renderFieldHeader(
+                            platformSpecs[0].getLabel(t),
+                            platformSpecs[0].requirement,
+                            'field-platform-trigger',
+                            Boolean(platformError)
+                          )}
+                        </div>
+                        {(() => {
+                          const selectedStyle = selectedPresetPlatform
+                            ? getPlatformChipStyle(selectedPresetPlatform)
+                            : null;
+                          const customTypedName = (fields.platform ?? '').trim();
+                          const hasCardError = Boolean(platformError && !customPlatformMode);
+                          return (
+                            <button
+                              id="field-platform-trigger"
+                              type="button"
+                              data-platform-selector-trigger="true"
+                              aria-haspopup="dialog"
+                              aria-expanded={platformPickerOpen}
+                              aria-invalid={hasCardError}
+                              aria-describedby={platformError ? 'error-platform' : undefined}
+                              disabled={saving}
+                              onClick={() => {
+                                setPlatformSearch('');
+                                setPlatformPickerOpen(true);
+                              }}
+                              className={`msi-card group flex min-h-[58px] w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 text-left transition-all active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 disabled:opacity-60 ${
+                                hasCardError
+                                  ? 'border-red-500/80 dark:border-red-400/75 ring-2 ring-red-500/15'
+                                  : ''
                               }`}
-                              aria-hidden="true"
                             >
-                              {selectedPresetPlatform && selectedStyle ? (
-                                <SocialPlatformIcon
-                                  platform={selectedPresetPlatform}
-                                  className={`h-5 w-5 ${selectedStyle.unselectedIconClass}`}
-                                />
-                              ) : customPlatformMode ? (
-                                <SocialPlatformIcon className="h-5 w-5 text-teal-700 dark:text-teal-300" />
-                              ) : (
-                                <SocialPlatformIcon className="h-5 w-5 text-slate-400 dark:text-slate-500" />
-                              )}
-                            </span>
-                            <span className="min-w-0 flex-1">
-                              {selectedPresetPlatform ? (
-                                <span className="block truncate text-[16px] sm:text-sm font-semibold text-slate-900 dark:text-slate-50">
-                                  {selectedPresetPlatform}
+                              <span className="flex min-w-0 items-center gap-3">
+                                <span
+                                  className={`msi-icon-tile h-10 w-10 ${
+                                    selectedPresetPlatform
+                                      ? 'bg-slate-100/95 dark:bg-white/10'
+                                      : customPlatformMode
+                                        ? 'bg-teal-500/12 dark:bg-teal-400/15'
+                                        : 'bg-slate-100/85 dark:bg-white/6'
+                                  }`}
+                                  aria-hidden="true"
+                                >
+                                  {selectedPresetPlatform && selectedStyle ? (
+                                    <SocialPlatformIcon
+                                      platform={selectedPresetPlatform}
+                                      className={`h-5 w-5 ${selectedStyle.unselectedIconClass}`}
+                                    />
+                                  ) : customPlatformMode ? (
+                                    <SocialPlatformIcon className="h-5 w-5 text-teal-700 dark:text-teal-300" />
+                                  ) : (
+                                    <SocialPlatformIcon className="h-5 w-5 text-slate-400 dark:text-slate-500" />
+                                  )}
                                 </span>
-                              ) : customPlatformMode ? (
-                                <>
-                                  <span className="block truncate text-[16px] sm:text-sm font-semibold text-slate-900 dark:text-slate-50">
-                                    {customTypedName || t.fieldPlatformOther}
-                                  </span>
-                                  {customTypedName && (
-                                    <span className="block truncate text-[13px] sm:text-xs font-medium text-teal-700 dark:text-teal-300">
-                                      {t.fieldPlatformOther}
+                                <span className="min-w-0 flex-1">
+                                  {selectedPresetPlatform ? (
+                                    <span className="block truncate text-[16px] sm:text-sm font-semibold text-slate-900 dark:text-slate-50">
+                                      {selectedPresetPlatform}
+                                    </span>
+                                  ) : customPlatformMode ? (
+                                    <>
+                                      <span className="block truncate text-[16px] sm:text-sm font-semibold text-slate-900 dark:text-slate-50">
+                                        {customTypedName || t.fieldPlatformOther}
+                                      </span>
+                                      {customTypedName && (
+                                        <span className="block truncate text-[13px] sm:text-xs font-medium text-teal-700 dark:text-teal-300">
+                                          {t.fieldPlatformOther}
+                                        </span>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <span className="block truncate text-[15.5px] sm:text-sm font-medium text-slate-600 dark:text-slate-300">
+                                      {t.platformChoosePlaceholder}
                                     </span>
                                   )}
-                                </>
-                              ) : (
-                                <span className="block truncate text-[15.5px] sm:text-sm font-medium text-slate-600 dark:text-slate-300">
-                                  {t.platformChoosePlaceholder}
                                 </span>
-                              )}
-                            </span>
-                          </span>
-                          <ChevronRight
-                            className="h-5 w-5 shrink-0 text-slate-400 dark:text-slate-500 transition-transform group-hover:translate-x-0.5 group-hover:text-teal-700 dark:group-hover:text-teal-300"
-                            aria-hidden="true"
-                          />
-                        </button>
-                      );
-                    })()}
+                              </span>
+                              <ChevronRight
+                                className="h-5 w-5 shrink-0 text-slate-400 dark:text-slate-500 transition-transform group-hover:translate-x-0.5 group-hover:text-teal-700 dark:group-hover:text-teal-300"
+                                aria-hidden="true"
+                              />
+                            </button>
+                          );
+                        })()}
 
-                    {customPlatformMode && (
-                      <input
-                        ref={customPlatformInputRef}
-                        id="field-platform-custom"
-                        type="text"
-                        autoComplete="off"
-                        value={fields.platform ?? ''}
-                        onChange={(e) => setField('platform', e.target.value)}
-                        onBlur={() => markTouched('platform')}
-                        placeholder={t.fieldPlatformCustomPlaceholder}
-                        disabled={saving}
-                        aria-invalid={Boolean(platformError)}
-                        aria-describedby={platformError ? 'error-platform' : undefined}
-                        className={`${INPUT_BASE_CLASS} ${
-                          platformError ? INPUT_ERROR_BORDER : INPUT_VALID_BORDER
-                        }`}
-                      />
+                        {customPlatformMode && (
+                          <input
+                            ref={customPlatformInputRef}
+                            id="field-platform-custom"
+                            type="text"
+                            autoComplete="off"
+                            value={fields.platform ?? ''}
+                            onChange={(e) => setField('platform', e.target.value)}
+                            onBlur={() => markTouched('platform')}
+                            placeholder={t.fieldPlatformCustomPlaceholder}
+                            disabled={saving}
+                            aria-invalid={Boolean(platformError)}
+                            aria-describedby={platformError ? 'error-platform' : undefined}
+                            className={`${INPUT_BASE_CLASS} ${
+                              platformError ? INPUT_ERROR_BORDER : INPUT_VALID_BORDER
+                            }`}
+                          />
+                        )}
+                        {renderInlineError('error-platform', platformError)}
+                      </section>
                     )}
-                    {renderInlineError('error-platform', platformError)}
-                  </section>
 
-                  {/* Account Details */}
-                  <section data-form-section="account" className="space-y-1.5">
-                    <h3 className="msi-section-title px-1">{t.formSectionAccount}</h3>
-                    <div className="msi-card rounded-2xl p-3.5 sm:p-4 space-y-3.5 sm:space-y-4">
-                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4">
-                        <div>
-                          {renderFieldHeader(
-                            t.fieldRegistrationContact,
-                            'either',
-                            'field-reg-contact',
-                            Boolean(regContactError)
-                          )}
-                          <input
-                            id="field-reg-contact"
-                            type="text"
-                            autoComplete="off"
-                            value={fields.registrationContact ?? ''}
-                            onChange={(e) => setField('registrationContact', e.target.value)}
-                            onBlur={() => markTouched('registrationContact')}
-                            placeholder={t.fieldRegistrationContactPlaceholder}
-                            disabled={saving}
-                            aria-invalid={Boolean(regContactError)}
-                            aria-describedby={regContactError ? 'error-reg-contact' : undefined}
-                            className={`${INPUT_BASE_CLASS} ${
-                              regContactError ? INPUT_ERROR_BORDER : INPUT_VALID_BORDER
-                            }`}
-                          />
-                          {renderInlineError('error-reg-contact', regContactError)}
+                    {/* Primary Account / Details Section */}
+                    {accountSpecs.length > 0 && (
+                      <section data-form-section="account" className="space-y-1.5">
+                        <h3 className="msi-section-title px-1">
+                          {categoryId === 'note' && activeCustomCategory
+                            ? activeCustomCategory.name
+                            : activeCategoryConfig.accountSectionTitle(t)}
+                        </h3>
+                        <div className="msi-card rounded-2xl p-3.5 sm:p-4 space-y-3.5 sm:space-y-4">
+                          {renderSectionFieldList(accountSpecs)}
                         </div>
-                        <div>
-                          {renderFieldHeader(
-                            t.fieldSocialHandle,
-                            'either',
-                            'field-username',
-                            Boolean(usernameError)
-                          )}
-                          <input
-                            id="field-username"
-                            type="text"
-                            autoComplete="off"
-                            value={fields.username ?? ''}
-                            onChange={(e) => setField('username', e.target.value)}
-                            onBlur={() => markTouched('username')}
-                            placeholder={t.fieldSocialHandlePlaceholder}
-                            disabled={saving}
-                            aria-invalid={Boolean(usernameError)}
-                            aria-describedby={usernameError ? 'error-username' : undefined}
-                            className={`${INPUT_BASE_CLASS} ${
-                              usernameError ? INPUT_ERROR_BORDER : INPUT_VALID_BORDER
-                            }`}
-                          />
-                          {renderInlineError('error-username', usernameError)}
-                        </div>
-                      </div>
+                      </section>
+                    )}
 
-                      <div>
-                        {renderFieldHeader(cleanWebsiteLabel, 'optional', 'field-website')}
-                        <input
-                          id="field-website"
-                          type="text"
-                          autoComplete="off"
-                          value={fields.website ?? ''}
-                          onChange={(e) => setField('website', e.target.value)}
-                          placeholder={t.fieldWebsitePlaceholder}
+                    {/* Security & Secret Section */}
+                    {secretSpecs.length > 0 && (
+                      <section data-form-section="secret" className="space-y-1.5">
+                        <h3 className="msi-section-title px-1">{t.formSectionSecret}</h3>
+                        <div className="msi-card rounded-2xl p-3.5 sm:p-4 space-y-3.5 sm:space-y-4">
+                          {renderSectionFieldList(secretSpecs)}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* Extra Notes (when configured in extra section) & Tags */}
+                    <section data-form-section="extra" className="space-y-1.5">
+                      <h3 className="msi-section-title px-1">
+                        {extraSpecs.length > 0 ? t.formSectionExtra : t.formSectionTags}
+                      </h3>
+                      <div className="msi-card rounded-2xl p-3.5 sm:p-4 space-y-3.5 sm:space-y-4">
+                        {renderSectionFieldList(extraSpecs)}
+
+                        <TagInput
+                          id="entry-tags-input"
+                          t={t}
+                          language={language}
+                          tags={tags}
+                          onChange={setTags}
+                          suggestions={existingTags}
                           disabled={saving}
-                          className={INPUT_CLASS}
                         />
                       </div>
-                    </div>
-                  </section>
-
-                  {/* Security & Secret */}
-                  <section data-form-section="secret" className="space-y-1.5">
-                    <h3 className="msi-section-title px-1">{t.formSectionSecret}</h3>
-                    <div className="msi-card rounded-2xl p-3.5 sm:p-4">
-                      {renderSecretInput(
-                        'password',
-                        t.fieldPassword,
-                        t.fieldPasswordPlaceholder,
-                        'optional'
-                      )}
-                    </div>
-                  </section>
-                </>
-              )}
-
-              {/* EMAIL CATEGORY — no separate title field */}
-              {categoryId === 'email' && (
-                <>
-                  <section data-form-section="account" className="space-y-1.5">
-                    <h3 className="msi-section-title px-1">{t.formSectionAccount}</h3>
-                    <div className="msi-card rounded-2xl p-3.5 sm:p-4 space-y-3.5 sm:space-y-4">
-                      <div>
-                        {renderFieldHeader(
-                          t.fieldEmail,
-                          'required',
-                          'field-email-addr',
-                          Boolean(emailError)
-                        )}
-                        <input
-                          id="field-email-addr"
-                          type="email"
-                          autoComplete="off"
-                          autoFocus
-                          value={fields.email ?? ''}
-                          onChange={(e) => setField('email', e.target.value)}
-                          onBlur={() => markTouched('email')}
-                          placeholder={t.fieldEmailPlaceholder}
-                          disabled={saving}
-                          aria-invalid={Boolean(emailError)}
-                          aria-describedby={emailError ? 'error-email-addr' : undefined}
-                          className={`${INPUT_BASE_CLASS} ${
-                            emailError ? INPUT_ERROR_BORDER : INPUT_VALID_BORDER
-                          }`}
-                        />
-                        {renderInlineError('error-email-addr', emailError)}
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4">
-                        <div>
-                          {renderFieldHeader(t.fieldRecoveryInfo, 'optional', 'field-recovery')}
-                          <input
-                            id="field-recovery"
-                            type="email"
-                            autoComplete="off"
-                            value={fields.recoveryInfo ?? ''}
-                            onChange={(e) => setField('recoveryInfo', e.target.value)}
-                            placeholder={t.fieldRecoveryInfoPlaceholder}
-                            disabled={saving}
-                            className={INPUT_CLASS}
-                          />
-                        </div>
-
-                        {renderMaskedFieldInput(
-                          'phoneNumber',
-                          t.fieldPhoneNumber,
-                          t.fieldPhoneNumberPlaceholder,
-                          'optional'
-                        )}
-                      </div>
-                    </div>
-                  </section>
-
-                  <section data-form-section="secret" className="space-y-1.5">
-                    <h3 className="msi-section-title px-1">{t.formSectionSecret}</h3>
-                    <div className="msi-card rounded-2xl p-3.5 sm:p-4">
-                      {renderSecretInput(
-                        'password',
-                        t.fieldPassword,
-                        t.fieldPasswordPlaceholder,
-                        'required',
-                        'password'
-                      )}
-                    </div>
-                  </section>
-                </>
-              )}
-
-              {/* BANK CATEGORY */}
-              {categoryId === 'bank' && (
-                <>
-                  <section data-form-section="account" className="space-y-1.5">
-                    <h3 className="msi-section-title px-1">{t.formSectionBank}</h3>
-                    <div className="msi-card rounded-2xl p-3.5 sm:p-4 space-y-3.5 sm:space-y-4">
-                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4">
-                        <div>
-                          {renderFieldHeader(
-                            t.fieldBankName,
-                            'required',
-                            'field-bankName',
-                            Boolean(bankNameError)
-                          )}
-                          <input
-                            id="field-bankName"
-                            type="text"
-                            autoComplete="off"
-                            autoFocus
-                            value={fields.bankName ?? ''}
-                            onChange={(e) => setField('bankName', e.target.value)}
-                            onBlur={() => markTouched('bankName')}
-                            placeholder={t.fieldBankNamePlaceholder}
-                            disabled={saving}
-                            aria-invalid={Boolean(bankNameError)}
-                            aria-describedby={bankNameError ? 'error-bankName' : undefined}
-                            className={`${INPUT_BASE_CLASS} ${
-                              bankNameError ? INPUT_ERROR_BORDER : INPUT_VALID_BORDER
-                            }`}
-                          />
-                          {renderInlineError('error-bankName', bankNameError)}
-                        </div>
-                        <div>
-                          {renderFieldHeader(t.fieldAccountHolder, 'optional', 'field-accountHolder')}
-                          <input
-                            id="field-accountHolder"
-                            type="text"
-                            autoComplete="off"
-                            value={fields.accountHolder ?? ''}
-                            onChange={(e) => setField('accountHolder', e.target.value)}
-                            placeholder={t.fieldAccountHolderPlaceholder}
-                            disabled={saving}
-                            className={INPUT_CLASS}
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4">
-                        {renderMaskedFieldInput(
-                          'accountNumber',
-                          t.fieldAccountNumber,
-                          t.fieldAccountNumberPlaceholder,
-                          'either',
-                          'accountNumber'
-                        )}
-                        {renderMaskedFieldInput(
-                          'cardNumber',
-                          t.fieldCardNumber,
-                          t.fieldCardNumberPlaceholder,
-                          'either',
-                          'cardNumber'
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4">
-                        <div>
-                          {renderFieldHeader(t.fieldRoutingNumber, 'optional', 'field-routingNumber')}
-                          <input
-                            id="field-routingNumber"
-                            type="text"
-                            autoComplete="off"
-                            value={fields.routingNumber ?? ''}
-                            onChange={(e) => setField('routingNumber', e.target.value)}
-                            placeholder={t.fieldRoutingNumberPlaceholder}
-                            disabled={saving}
-                            className={`${INPUT_CLASS} font-mono`}
-                          />
-                        </div>
-
-                        <div>
-                          {renderFieldHeader(t.fieldRoutingOrBranch, 'optional', 'field-routing')}
-                          <input
-                            id="field-routing"
-                            type="text"
-                            autoComplete="off"
-                            value={fields.routingOrBranch ?? ''}
-                            onChange={(e) => setField('routingOrBranch', e.target.value)}
-                            placeholder={t.fieldRoutingOrBranchPlaceholder}
-                            disabled={saving}
-                            className={INPUT_CLASS}
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4">
-                        <div>
-                          {renderFieldHeader(t.fieldIban, 'optional', 'field-iban')}
-                          <input
-                            id="field-iban"
-                            type="text"
-                            autoComplete="off"
-                            value={fields.iban ?? ''}
-                            onChange={(e) => setField('iban', e.target.value)}
-                            placeholder={t.fieldIbanPlaceholder}
-                            disabled={saving}
-                            className={`${INPUT_CLASS} font-mono`}
-                          />
-                        </div>
-
-                        <div>
-                          {renderFieldHeader(t.fieldSwiftBic, 'optional', 'field-swiftBic')}
-                          <input
-                            id="field-swiftBic"
-                            type="text"
-                            autoComplete="off"
-                            value={fields.swiftBic ?? ''}
-                            onChange={(e) => setField('swiftBic', e.target.value)}
-                            placeholder={t.fieldSwiftBicPlaceholder}
-                            disabled={saving}
-                            className={`${INPUT_CLASS} font-mono`}
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4">
-                        {renderMaskedFieldInput(
-                          'phoneNumber',
-                          t.fieldPhoneNumber,
-                          t.fieldPhoneNumberPlaceholder,
-                          'optional'
-                        )}
-                      </div>
-                    </div>
-                  </section>
-
-                  <section data-form-section="secret" className="space-y-1.5">
-                    <h3 className="msi-section-title px-1">{t.formSectionSecret}</h3>
-                    <div className="msi-card rounded-2xl p-3.5 sm:p-4">
-                      {renderSecretInput(
-                        'pinOrPassword',
-                        t.fieldPinOrPassword,
-                        t.fieldPinOrPasswordPlaceholder,
-                        'optional'
-                      )}
-                    </div>
-                  </section>
-                </>
-              )}
-
-              {/* CODE CATEGORY */}
-              {categoryId === 'code' && (
-                <>
-                  <section data-form-section="account" className="space-y-1.5">
-                    <h3 className="msi-section-title px-1">{t.formSectionCode}</h3>
-                    <div className="msi-card rounded-2xl p-3.5 sm:p-4 space-y-3.5 sm:space-y-4">
-                      <div>
-                        {renderFieldHeader(
-                          t.noteTitleLabel,
-                          'required',
-                          'entry-title-input',
-                          Boolean(titleError)
-                        )}
-                        <input
-                          id="entry-title-input"
-                          type="text"
-                          autoComplete="off"
-                          value={title}
-                          onChange={(e) => setTitle(e.target.value)}
-                          onBlur={() => markTouched('title')}
-                          placeholder={t.fieldCodeTitlePlaceholder}
-                          autoFocus
-                          disabled={saving}
-                          aria-invalid={Boolean(titleError)}
-                          aria-describedby={titleError ? 'error-entry-title' : undefined}
-                          className={`${INPUT_BASE_CLASS} font-semibold placeholder:font-normal ${
-                            titleError ? INPUT_ERROR_BORDER : INPUT_VALID_BORDER
-                          }`}
-                        />
-                        {renderInlineError('error-entry-title', titleError)}
-                      </div>
-
-                      <div>
-                        {renderFieldHeader(t.fieldCodeLanguage, 'optional', 'field-codeLanguage')}
-                        <input
-                          id="field-codeLanguage"
-                          type="text"
-                          autoComplete="off"
-                          value={fields.codeLanguage ?? ''}
-                          onChange={(e) => setField('codeLanguage', e.target.value)}
-                          placeholder={t.fieldCodeLanguagePlaceholder}
-                          disabled={saving}
-                          className={`${INPUT_CLASS} font-mono placeholder:font-sans`}
-                        />
-                      </div>
-                    </div>
-                  </section>
-
-                  <section data-form-section="secret" className="space-y-1.5">
-                    <h3 className="msi-section-title px-1">{t.formSectionSecret}</h3>
-                    <div className="msi-card rounded-2xl p-3.5 sm:p-4 space-y-3.5 sm:space-y-4">
-                      {renderSecretInput(
-                        'secretValue',
-                        t.fieldSecretValue,
-                        t.fieldSecretValuePlaceholder,
-                        'either',
-                        'secretValue'
-                      )}
-
-                      <div className="flex flex-col">
-                        {renderFieldHeader(
-                          contentLabel,
-                          contentRequirement,
-                          'entry-content-input',
-                          Boolean(contentError)
-                        )}
-                        <textarea
-                          id="entry-content-input"
-                          rows={8}
-                          value={content}
-                          onChange={(e) => setContent(e.target.value)}
-                          onBlur={() => markTouched('content')}
-                          placeholder={contentPlaceholder}
-                          disabled={saving}
-                          aria-invalid={Boolean(contentError)}
-                          aria-describedby={contentError ? 'error-entry-content' : undefined}
-                          className={`mt-1.5 min-h-[180px] w-full resize-y rounded-xl border bg-white/95 dark:bg-slate-950/65 px-3.5 py-3 font-mono text-base sm:text-sm leading-relaxed text-slate-900 dark:text-slate-100 placeholder:font-sans placeholder:text-slate-600 dark:placeholder:text-slate-300 focus:outline-none focus:ring-2 transition-colors ${
-                            contentError ? INPUT_ERROR_BORDER : INPUT_VALID_BORDER
-                          }`}
-                        />
-                        {renderInlineError('error-entry-content', contentError)}
-                      </div>
-                    </div>
-                  </section>
-                </>
-              )}
-
-              {/* DIARY CATEGORY */}
-              {categoryId === 'diary' && (
-                <section data-form-section="account" className="space-y-1.5">
-                  <h3 className="msi-section-title px-1">{t.formSectionDiary}</h3>
-                  <div className="msi-card rounded-2xl p-3.5 sm:p-4 space-y-3.5 sm:space-y-4">
-                    <div>
-                      {renderFieldHeader(
-                        t.noteTitleLabel,
-                        'required',
-                        'entry-title-input',
-                        Boolean(titleError)
-                      )}
-                      <input
-                        id="entry-title-input"
-                        type="text"
-                        autoComplete="off"
-                        value={title}
-                        onChange={(e) => setTitle(e.target.value)}
-                        onBlur={() => markTouched('title')}
-                        placeholder={t.noteTitlePlaceholder}
-                        autoFocus
-                        disabled={saving}
-                        aria-invalid={Boolean(titleError)}
-                        aria-describedby={titleError ? 'error-entry-title' : undefined}
-                        className={`${INPUT_BASE_CLASS} font-semibold placeholder:font-normal ${
-                          titleError ? INPUT_ERROR_BORDER : INPUT_VALID_BORDER
-                        }`}
-                      />
-                      {renderInlineError('error-entry-title', titleError)}
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4">
-                      <div>
-                        {renderFieldHeader(t.fieldEntryDate, 'optional', 'field-entryDate')}
-                        <input
-                          id="field-entryDate"
-                          type="date"
-                          autoComplete="off"
-                          value={fields.entryDate ?? ''}
-                          onChange={(e) => setField('entryDate', e.target.value)}
-                          disabled={saving}
-                          className={`${INPUT_CLASS} font-mono`}
-                        />
-                      </div>
-                      <div>
-                        {renderFieldHeader(t.fieldMood, 'optional', 'field-mood')}
-                        <input
-                          id="field-mood"
-                          type="text"
-                          autoComplete="off"
-                          value={fields.mood ?? ''}
-                          onChange={(e) => setField('mood', e.target.value)}
-                          placeholder={t.fieldMoodPlaceholder}
-                          disabled={saving}
-                          className={INPUT_CLASS}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col">
-                      {renderFieldHeader(
-                        contentLabel,
-                        contentRequirement,
-                        'entry-content-input',
-                        Boolean(contentError)
-                      )}
-                      <textarea
-                        id="entry-content-input"
-                        rows={8}
-                        value={content}
-                        onChange={(e) => setContent(e.target.value)}
-                        onBlur={() => markTouched('content')}
-                        placeholder={contentPlaceholder}
-                        disabled={saving}
-                        aria-invalid={Boolean(contentError)}
-                        aria-describedby={contentError ? 'error-entry-content' : undefined}
-                        className={`mt-1.5 min-h-[180px] w-full resize-y rounded-xl border bg-white/95 dark:bg-slate-950/65 px-3.5 py-3 text-base leading-relaxed text-slate-900 dark:text-slate-100 placeholder:text-slate-600 dark:placeholder:text-slate-300 focus:outline-none focus:ring-2 transition-colors ${
-                          contentError ? INPUT_ERROR_BORDER : INPUT_VALID_BORDER
-                        }`}
-                      />
-                      {renderInlineError('error-entry-content', contentError)}
-                    </div>
-                  </div>
-                </section>
-              )}
-
-              {/* NOTE & CUSTOM CATEGORIES */}
-              {categoryId === 'note' && (
-                <section data-form-section="account" className="space-y-1.5">
-                  <h3 className="msi-section-title px-1">
-                    {activeCustomCategory ? activeCustomCategory.name : t.formSectionNote}
-                  </h3>
-                  <div className="msi-card rounded-2xl p-3.5 sm:p-4 space-y-3.5 sm:space-y-4">
-                    <div>
-                      {renderFieldHeader(
-                        t.noteTitleLabel,
-                        'required',
-                        'entry-title-input',
-                        Boolean(titleError)
-                      )}
-                      <input
-                        id="entry-title-input"
-                        type="text"
-                        autoComplete="off"
-                        value={title}
-                        onChange={(e) => setTitle(e.target.value)}
-                        onBlur={() => markTouched('title')}
-                        placeholder={t.noteTitlePlaceholder}
-                        autoFocus
-                        disabled={saving}
-                        aria-invalid={Boolean(titleError)}
-                        aria-describedby={titleError ? 'error-entry-title' : undefined}
-                        className={`${INPUT_BASE_CLASS} font-semibold placeholder:font-normal ${
-                          titleError ? INPUT_ERROR_BORDER : INPUT_VALID_BORDER
-                        }`}
-                      />
-                      {renderInlineError('error-entry-title', titleError)}
-                    </div>
-
-                    <div className="flex flex-col">
-                      {renderFieldHeader(
-                        contentLabel,
-                        contentRequirement,
-                        'entry-content-input',
-                        Boolean(contentError)
-                      )}
-                      <textarea
-                        id="entry-content-input"
-                        rows={8}
-                        value={content}
-                        onChange={(e) => setContent(e.target.value)}
-                        onBlur={() => markTouched('content')}
-                        placeholder={contentPlaceholder}
-                        disabled={saving}
-                        aria-invalid={Boolean(contentError)}
-                        aria-describedby={contentError ? 'error-entry-content' : undefined}
-                        className={`mt-1.5 min-h-[180px] w-full resize-y rounded-xl border bg-white/95 dark:bg-slate-950/65 px-3.5 py-3 text-base leading-relaxed text-slate-900 dark:text-slate-100 placeholder:text-slate-600 dark:placeholder:text-slate-300 focus:outline-none focus:ring-2 transition-colors ${
-                          contentError ? INPUT_ERROR_BORDER : INPUT_VALID_BORDER
-                        }`}
-                      />
-                      {renderInlineError('error-entry-content', contentError)}
-                    </div>
-                  </div>
-                </section>
-              )}
-
-              {/* Extra Notes (for Social/Email/Bank) & Tags */}
-              <section data-form-section="extra" className="space-y-1.5">
-                <h3 className="msi-section-title px-1">
-                  {categoryId === 'social' || categoryId === 'email' || categoryId === 'bank'
-                    ? t.formSectionExtra
-                    : t.formSectionTags}
-                </h3>
-                <div className="msi-card rounded-2xl p-3.5 sm:p-4 space-y-3.5 sm:space-y-4">
-                  {(categoryId === 'social' || categoryId === 'email' || categoryId === 'bank') && (
-                    <div className="flex flex-col">
-                      {renderFieldHeader(
-                        contentLabel,
-                        contentRequirement,
-                        'entry-content-input',
-                        Boolean(contentError)
-                      )}
-                      <textarea
-                        id="entry-content-input"
-                        rows={4}
-                        value={content}
-                        onChange={(e) => setContent(e.target.value)}
-                        onBlur={() => markTouched('content')}
-                        placeholder={contentPlaceholder}
-                        disabled={saving}
-                        aria-invalid={Boolean(contentError)}
-                        aria-describedby={contentError ? 'error-entry-content' : undefined}
-                        className={`mt-1.5 min-h-[110px] w-full resize-y rounded-xl border bg-white/95 dark:bg-slate-950/65 px-3.5 py-3 text-base sm:text-sm leading-relaxed text-slate-900 dark:text-slate-100 placeholder:text-slate-600 dark:placeholder:text-slate-300 focus:outline-none focus:ring-2 transition-colors ${
-                          contentError ? INPUT_ERROR_BORDER : INPUT_VALID_BORDER
-                        }`}
-                      />
-                      {renderInlineError('error-entry-content', contentError)}
-                    </div>
-                  )}
-
-                  <TagInput
-                    id="entry-tags-input"
-                    t={t}
-                    language={language}
-                    tags={tags}
-                    onChange={setTags}
-                    suggestions={existingTags}
-                    disabled={saving}
-                  />
-                </div>
-              </section>
+                    </section>
+                  </>
+                );
+              })()}
             </div>
 
             <div
@@ -2111,7 +1695,20 @@ export const EntryModal: React.FC<EntryModalProps> = ({
                       setContent(entry.content);
                       setIsFavorite(entry.isFavorite);
                       setTags(normalizeTags(entry.tags));
-                      setFields({ ...(entry.fields ?? {}) });
+                      const restored: VaultEntryFields = { ...(entry.fields ?? {}) };
+                      if (entry.categoryId === 'social') {
+                        if (!restored.registrationContact) {
+                          const legacyContact =
+                            restored.email || restored.phoneNumber || restored.username;
+                          if (legacyContact) {
+                            restored.registrationContact = legacyContact;
+                          }
+                        }
+                        if (restored.platform) {
+                          restored.platform = normalizeSocialPlatform(restored.platform);
+                        }
+                      }
+                      setFields(restored);
                       setHasAttemptedSubmit(false);
                       setTouchedFields({});
                       setMode('view');

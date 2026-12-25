@@ -1,4 +1,10 @@
 import { isValidCategoryId } from '../data/categories';
+import {
+  adaptDraftForCategorySwitch,
+  buildCleanFieldsForCategory,
+  deriveTitleForCategory,
+  getConflictFieldKeysForCategory,
+} from '../data/categoryFieldConfig';
 import type {
   CustomCategory,
   VaultCategoryId,
@@ -233,7 +239,7 @@ function getCandidateIdentity(fields: VaultEntryFields): string {
 const SOCIAL_PLATFORM_MATCHERS: readonly { name: string; keywords: readonly string[] }[] = [
   { name: 'Facebook', keywords: ['facebook', 'fb.com', 'fb.me', 'ফেসবুক'] },
   { name: 'Instagram', keywords: ['instagram', 'insta', 'ইনস্টাগ্রাম'] },
-  { name: 'X (Twitter)', keywords: ['twitter', 'x.com', 'টুইটার'] },
+  { name: 'X', keywords: ['twitter', 'x.com', 'টুইটার'] },
   { name: 'LinkedIn', keywords: ['linkedin', 'লিংকডইন'] },
   { name: 'YouTube', keywords: ['youtube', 'youtu.be', 'ইউটিউব'] },
   { name: 'TikTok', keywords: ['tiktok', 'টিকটক'] },
@@ -357,17 +363,45 @@ function resolveCategory(
     return { categoryId: 'diary', confident: true };
   }
 
-  // Generic login with safe website + password/identity -> social/login
-  if (safeWebsite && (raw.password || raw.username || raw.email)) {
+  // Email-only (with optional password/title/website, no username/phone/social platform) -> email
+  if (raw.email && !raw.username && !raw.phoneNumber && !raw.registrationContact) {
+    return { categoryId: 'email', confident: Boolean(emailProvider || raw.password) };
+  }
+
+  // Generic login with safe website or username/password/registrationContact -> social
+  if (
+    (safeWebsite && (raw.password || raw.username || raw.email || raw.registrationContact)) ||
+    raw.registrationContact ||
+    raw.username ||
+    raw.password
+  ) {
     return { categoryId: 'social', confident: false };
   }
 
-  // Email + password without site -> email
-  if (raw.email && raw.password && !raw.username) {
-    return { categoryId: 'email', confident: false };
-  }
-
   return { categoryId: 'note', confident: Boolean(raw.content && !raw.password) };
+}
+
+function collectDistinctValues(lists: Array<string | undefined | readonly string[]>): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of lists) {
+    if (!item) continue;
+    const arr = typeof item === 'string' ? [item] : item;
+    for (const rawVal of arr) {
+      const clean = (rawVal ?? '').trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function isExactEmailShape(val: string | undefined): boolean {
+  if (!val) return false;
+  const trimmed = val.trim();
+  const m = SMART_EMAIL_SHAPE_REGEX.exec(trimmed);
+  return Boolean(m && m[0] === trimmed);
 }
 
 function buildCandidateFromRaw(
@@ -383,87 +417,208 @@ function buildCandidateFromRaw(
   const safeWebsite = sanitizeAiImportUrl(raw.website);
   const combinedForPlatform = `${raw.platform ?? ''} ${raw.title ?? ''} ${safeWebsite ?? ''}`;
   const detectedPlatform =
-    categoryId === 'social' ? raw.platform?.trim() || detectSocialPlatform(combinedForPlatform) : undefined;
-  const detectedProvider =
-    categoryId === 'email'
-      ? raw.provider?.trim() ||
-        detectEmailProvider(`${raw.title ?? ''} ${raw.email ?? ''} ${safeWebsite ?? ''}`)
+    categoryId === 'social'
+      ? raw.platform?.trim() || detectSocialPlatform(combinedForPlatform)
       : undefined;
 
   const fields: VaultEntryFields = {};
-  if (detectedPlatform) fields.platform = detectedPlatform;
-  if (detectedProvider) fields.provider = detectedProvider;
-  if (raw.username?.trim()) fields.username = raw.username.trim();
-  if (raw.email?.trim()) fields.email = raw.email.trim();
-  if (raw.phoneNumber?.trim()) fields.phoneNumber = raw.phoneNumber.trim();
-  if (raw.recoveryInfo?.trim()) fields.recoveryInfo = raw.recoveryInfo.trim();
-  if (safeWebsite) {
-    fields.website = safeWebsite;
-  } else if (detectedPlatform === 'Facebook') {
-    fields.website = 'https://facebook.com/';
-  }
+  const fieldConfidence: Partial<Record<string, AiFieldConfidence>> = {
+    ...(raw.fieldConfidence ?? {}),
+  };
+  const rawConflicts = raw.fieldConflicts ?? [];
+  const candidateConflicts: AiFieldConflict[] = [];
+  const extraReasons = new Set<AiUncertaintyReason>();
 
-  if (categoryId === 'bank') {
+  const pushConflict = (field: AiConflictField, values: string[]) => {
+    const distinct = collectDistinctValues([values]);
+    if (distinct.length >= 2) {
+      const existing = candidateConflicts.find((c) => c.field === field);
+      if (existing) {
+        for (const v of distinct) {
+          if (!existing.values.includes(v)) existing.values.push(v);
+        }
+      } else {
+        candidateConflicts.push({ field, values: distinct });
+      }
+      fieldConfidence[field] = 'low';
+      extraReasons.add('conflicting_values');
+    }
+  };
+
+  const getRawConflictValues = (field: AiConflictField): string[] =>
+    rawConflicts.find((c) => c.field === field)?.values ?? [];
+
+  if (categoryId === 'email') {
+    // Email: Name -> Email -> Password -> Notes ONLY (never Username or Website; never put Website into Notes)
+    const emailCandidates = collectDistinctValues([
+      raw.email,
+      getRawConflictValues('email'),
+      isExactEmailShape(raw.username) ? raw.username : undefined,
+      getRawConflictValues('username').filter(isExactEmailShape),
+    ]);
+    if (emailCandidates.length > 0) {
+      fields.email = emailCandidates[0];
+      if (emailCandidates.length >= 2) {
+        pushConflict('email', emailCandidates);
+      }
+    }
+
+    const passwordCandidates = collectDistinctValues([
+      raw.password,
+      getRawConflictValues('password'),
+    ]);
+    if (passwordCandidates.length > 0) {
+      fields.password = passwordCandidates[0];
+      if (passwordCandidates.length >= 2) {
+        pushConflict('password', passwordCandidates);
+      }
+    }
+  } else if (categoryId === 'social') {
+    // Social: Platform -> Name -> Phone or email -> Password -> Notes ONLY (never separate Username/Website/Phone/Email)
+    if (detectedPlatform) {
+      fields.platform = detectedPlatform;
+    }
+
+    const contactCandidates = collectDistinctValues([
+      raw.registrationContact,
+      getRawConflictValues('registrationContact'),
+      raw.email,
+      getRawConflictValues('email'),
+      raw.phoneNumber,
+      getRawConflictValues('phoneNumber'),
+      raw.username,
+      getRawConflictValues('username'),
+    ]);
+    if (contactCandidates.length > 0) {
+      fields.registrationContact = contactCandidates[0];
+      if (contactCandidates.length >= 2) {
+        pushConflict('registrationContact', contactCandidates);
+      } else if (
+        fieldConfidence.email === 'low' ||
+        fieldConfidence.phoneNumber === 'low' ||
+        fieldConfidence.username === 'low'
+      ) {
+        fieldConfidence.registrationContact = 'low';
+      }
+    }
+
+    const passwordCandidates = collectDistinctValues([
+      raw.password,
+      getRawConflictValues('password'),
+    ]);
+    if (passwordCandidates.length > 0) {
+      fields.password = passwordCandidates[0];
+      if (passwordCandidates.length >= 2) {
+        pushConflict('password', passwordCandidates);
+      }
+    }
+  } else if (categoryId === 'bank') {
+    // Bank: keep all Bank fields and order 100% unchanged
     if (raw.bankName?.trim()) fields.bankName = raw.bankName.trim();
     const holder = raw.accountHolder?.trim() || raw.name?.trim();
     if (holder) fields.accountHolder = holder;
     if (raw.accountNumber?.trim()) fields.accountNumber = raw.accountNumber.trim();
+    if (raw.cardNumber?.trim()) fields.cardNumber = raw.cardNumber.trim();
     if (raw.routingNumber?.trim()) fields.routingNumber = raw.routingNumber.trim();
     if (raw.routingOrBranch?.trim()) fields.routingOrBranch = raw.routingOrBranch.trim();
     if (raw.iban?.trim()) fields.iban = raw.iban.trim();
     if (raw.swiftBic?.trim()) fields.swiftBic = raw.swiftBic.trim();
-    if (raw.cardNumber?.trim()) fields.cardNumber = raw.cardNumber.trim();
+    if (raw.phoneNumber?.trim()) fields.phoneNumber = raw.phoneNumber.trim();
     const bankSecret = raw.pinOrPassword?.trim() || raw.password?.trim();
     if (bankSecret) fields.pinOrPassword = bankSecret;
+
+    pushConflict('accountNumber', getRawConflictValues('accountNumber'));
+    pushConflict('routingNumber', getRawConflictValues('routingNumber'));
+    pushConflict('phoneNumber', getRawConflictValues('phoneNumber'));
+    const pinConflicts = collectDistinctValues([
+      raw.pinOrPassword,
+      getRawConflictValues('pinOrPassword'),
+      raw.password,
+      getRawConflictValues('password'),
+    ]);
+    if (pinConflicts.length >= 2) {
+      pushConflict('pinOrPassword', pinConflicts);
+    }
   } else if (categoryId === 'code') {
     if (raw.codeLanguage?.trim()) fields.codeLanguage = raw.codeLanguage.trim();
     const codeSecret = raw.secretValue?.trim() || raw.password?.trim();
     if (codeSecret) fields.secretValue = codeSecret;
+    const secretConflicts = collectDistinctValues([
+      raw.secretValue,
+      getRawConflictValues('secretValue'),
+      raw.password,
+      getRawConflictValues('password'),
+    ]);
+    if (secretConflicts.length >= 2) {
+      pushConflict('secretValue', secretConflicts);
+    }
   } else if (categoryId === 'diary') {
     if (raw.entryDate?.trim()) fields.entryDate = raw.entryDate.trim();
     if (raw.mood?.trim()) fields.mood = raw.mood.trim();
-  } else {
-    if (raw.password?.trim()) fields.password = raw.password.trim();
   }
+  // Note & Custom categories intentionally keep fields empty (Title + Notes/Content only).
+
+  // Enforce single source of truth for allowed fields and conflict fields
+  const cleanCategoryFields = buildCleanFieldsForCategory(categoryId, fields);
+  const allowedConflictKeys = new Set<AiConflictField>(getConflictFieldKeysForCategory(categoryId));
+  const fieldConflicts = candidateConflicts.filter(
+    (c) => allowedConflictKeys.has(c.field) && c.values.length >= 2
+  );
 
   const content = (raw.content ?? '').trim();
 
-  // Derive title strictly from present data (never invent fake credentials)
+  // Derive Name / Title strictly from present data (never invent fake credentials)
   let title = (raw.title ?? '').trim();
-  if (categoryId === 'bank' && !title && fields.bankName) {
-    title = fields.bankName;
-  }
-  if (!title && categoryId !== 'bank' && raw.name?.trim()) {
+  if (categoryId === 'bank') {
+    if (!title && cleanCategoryFields.bankName) {
+      title = cleanCategoryFields.bankName;
+    }
+  } else if (categoryId === 'social') {
+    const rawName = (raw.name ?? '').trim();
+    if (rawName) {
+      title = rawName;
+    } else if (
+      title &&
+      cleanCategoryFields.platform &&
+      title.toLowerCase() === cleanCategoryFields.platform.toLowerCase()
+    ) {
+      // Avoid duplicating bare platform name ("Facebook") into Name when Platform already holds it
+      title = '';
+    }
+  } else if (categoryId === 'email') {
+    const rawName = (raw.name ?? '').trim();
+    if (!title && rawName) {
+      title = rawName;
+    }
+  } else if (!title && raw.name?.trim()) {
     title = raw.name.trim();
   }
+
   let titleMissing = false;
-  if (!title) {
+  if (!title && categoryId !== 'social' && categoryId !== 'email') {
     titleMissing = true;
-    const host = normalizeHost(fields.website);
+    const host = normalizeHost(safeWebsite);
     title =
-      fields.bankName ||
-      fields.platform ||
-      fields.provider ||
+      cleanCategoryFields.bankName ||
       host ||
-      fields.email ||
-      fields.username ||
       (content ? content.split(/\r?\n/)[0].slice(0, 48).trim() : '');
   }
 
   const hasAnyData =
     Boolean(title) ||
     Boolean(content) ||
-    Object.values(fields).some((v) => typeof v === 'string' && v.trim().length > 0);
+    Object.values(cleanCategoryFields).some((v) => typeof v === 'string' && v.trim().length > 0);
   if (!hasAnyData) {
     return null;
   }
 
   // Duplicate detection against existing vault + earlier candidates in same batch
   const duplicateReasons: AiDuplicateReason[] = [];
-  const candTitleNorm = normalizeText(title);
-  const candIdentity = getCandidateIdentity(fields);
-  const candHost = normalizeHost(fields.website);
-  const candSecret = (getPrimarySecretFromFields(categoryId, fields) ?? '').trim();
+  const effectiveTitle = deriveTitleForCategory(categoryId, title, cleanCategoryFields);
+  const candTitleNorm = normalizeText(effectiveTitle);
+  const candIdentity = getCandidateIdentity(cleanCategoryFields);
+  const candHost = normalizeHost(safeWebsite);
+  const candSecret = (getPrimarySecretFromFields(categoryId, cleanCategoryFields) ?? '').trim();
 
   for (const existing of existingEntries) {
     const existingTitleNorm = normalizeText(existing.title);
@@ -518,12 +673,13 @@ function buildCandidateFromRaw(
   if (raw.unstructured) {
     uncertaintyReasons.push('inferred_from_unstructured_line');
   }
-
-  const fieldConflicts: AiFieldConflict[] = (raw.fieldConflicts ?? []).filter(
-    (c) => c.values.length >= 2
-  );
   if (fieldConflicts.length > 0 && !uncertaintyReasons.includes('conflicting_values')) {
     uncertaintyReasons.push('conflicting_values');
+  }
+  for (const reason of extraReasons) {
+    if (!uncertaintyReasons.includes(reason)) {
+      uncertaintyReasons.push(reason);
+    }
   }
 
   for (const extra of raw.extraUncertaintyReasons ?? []) {
@@ -537,10 +693,21 @@ function buildCandidateFromRaw(
     }
   }
 
-  const hasLowConfidenceField = Boolean(
-    raw.fieldConfidence &&
-      Object.values(raw.fieldConfidence).some((level) => level === 'low')
-  );
+  // Keep fieldConfidence entries relevant to active fields only
+  const visibleConfidence: Partial<Record<string, AiFieldConfidence>> = {};
+  for (const [k, v] of Object.entries(fieldConfidence)) {
+    if (
+      v &&
+      (k === 'title' ||
+        k === 'category' ||
+        k in cleanCategoryFields ||
+        allowedConflictKeys.has(k as AiConflictField))
+    ) {
+      visibleConfidence[k] = v;
+    }
+  }
+
+  const hasLowConfidenceField = Object.values(visibleConfidence).some((level) => level === 'low');
 
   return {
     id: generateCandidateId(sourceIndex),
@@ -548,13 +715,13 @@ function buildCandidateFromRaw(
     categoryId,
     customCategoryId,
     title,
-    fields,
+    fields: cleanCategoryFields,
     content,
     isDuplicate: duplicateReasons.length > 0,
     duplicateReasons,
     isUncertain: uncertaintyReasons.length > 0 || hasLowConfidenceField,
     uncertaintyReasons,
-    fieldConfidence: raw.fieldConfidence,
+    fieldConfidence: Object.keys(visibleConfidence).length > 0 ? visibleConfidence : undefined,
     fieldConflicts,
     hasConflicts: fieldConflicts.length > 0,
     sourceIndex,
@@ -610,6 +777,13 @@ function extractRawFromObject(obj: Record<string, unknown>): RawExtractedItem {
       'e-mail',
       'ইমেইল',
       'ই-মেইল',
+    ]),
+    registrationContact: readStringKey(merged, [
+      'registrationContact',
+      'phoneOrEmail',
+      'phone or email',
+      'contact',
+      'ফোন বা ইমেইল',
     ]),
     password: readStringKey(merged, [
       'password',
@@ -817,6 +991,7 @@ const BANK_SEGMENT_HINT_REGEX = /(?:^|\s)(?:bank|ব্যাংক)(?:\s|$|[.,]
 function hasAnyCoreSignal(raw: RawExtractedItem): boolean {
   return Boolean(
     raw.email ||
+      raw.registrationContact ||
       raw.username ||
       raw.password ||
       raw.pinOrPassword ||
@@ -833,6 +1008,7 @@ function hasAnyContent(raw: RawExtractedItem): boolean {
       raw.platform ||
       raw.bankName ||
       raw.email ||
+      raw.registrationContact ||
       raw.username ||
       raw.password ||
       raw.accountNumber ||
@@ -1297,8 +1473,50 @@ export function buildCandidatesFromAiRawItems(
 }
 
 /**
+ * Switches a review candidate's category using the shared single-source-of-truth
+ * `adaptDraftForCategorySwitch`, preserving compatible values and conflicts while
+ * exposing only the new category's configured conflict keys.
+ */
+export function adaptCandidateForCategorySwitch(
+  cand: AiImportCandidate,
+  nextCategoryId: VaultCategoryId,
+  nextCustomCategoryId?: string
+): AiImportCandidate {
+  const adapted = adaptDraftForCategorySwitch(
+    cand.categoryId,
+    nextCategoryId,
+    {
+      title: cand.title,
+      content: cand.content,
+      fields: cand.fields,
+      fieldConflicts: cand.fieldConflicts,
+      fieldConfidence: cand.fieldConfidence,
+    },
+    { pruneToAllowedFields: true }
+  );
+  const allowedConflictKeys = new Set<AiConflictField>(
+    getConflictFieldKeysForCategory(nextCategoryId)
+  );
+  const visibleConflicts = adapted.fieldConflicts.filter(
+    (c) => allowedConflictKeys.has(c.field) && c.values.length >= 2
+  );
+  return {
+    ...cand,
+    categoryId: nextCategoryId,
+    customCategoryId: nextCustomCategoryId,
+    title: adapted.title,
+    content: adapted.content,
+    fields: adapted.fields,
+    fieldConflicts: visibleConflicts,
+    fieldConfidence: adapted.fieldConfidence,
+    hasConflicts: visibleConflicts.length > 0,
+  };
+}
+
+/**
  * Builds encrypted-vault-ready `VaultEntry[]` ONLY from candidates explicitly
  * kept (`included === true`) by the user during confirmation preview.
+ * Uses `buildCleanFieldsForCategory` so save payloads omit inapplicable & empty fields.
  */
 export function buildVaultEntriesFromAiCandidates(
   candidates: AiImportCandidate[],
@@ -1308,29 +1526,17 @@ export function buildVaultEntriesFromAiCandidates(
   for (const cand of candidates) {
     if (!cand.included) continue;
 
-    const cleanFields: VaultEntryFields = {};
-    for (const [k, v] of Object.entries(cand.fields)) {
-      if (typeof v === 'string' && v.trim().length > 0) {
-        if (k === 'website') {
-          const safe = sanitizeAiImportUrl(v);
-          if (safe) cleanFields.website = safe;
-        } else {
-          (cleanFields as Record<string, string>)[k] = v.trim();
-        }
-      }
-    }
-
     const resolvedCatId: VaultCategoryId = isValidCategoryId(cand.categoryId)
       ? cand.categoryId
       : 'note';
+    const cleanFields = buildCleanFieldsForCategory(resolvedCatId, cand.fields);
     const secret = getPrimarySecretFromFields(resolvedCatId, cleanFields);
-    const title =
-      cand.title.trim() ||
-      cleanFields.platform ||
-      cleanFields.bankName ||
-      cleanFields.email ||
-      cleanFields.username ||
-      'Imported Entry';
+    const title = deriveTitleForCategory(
+      resolvedCatId,
+      cand.title,
+      cleanFields,
+      'Imported Entry'
+    );
 
     const entry: VaultEntry = {
       id: generateVaultEntryId(),
@@ -1345,6 +1551,7 @@ export function buildVaultEntriesFromAiCandidates(
       revision: 1,
       fields: cleanFields,
     };
+
     entries.push(entry);
   }
   return entries;
