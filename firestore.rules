@@ -1,20 +1,19 @@
 rules_version = '2';
 
 // ===============================================================
-// MSI LOCK Firestore Security Rules (Owner-Only Non-Secret Metadata)
+// MSI LOCK Firestore Security Rules
 // ===============================================================
-// Vault entries, passwords, PINs, TOTP secrets, and keys are NEVER
-// stored in Firestore; Google-mode vault data is encrypted locally on
-// the device with a non-extractable WebCrypto AES-256-GCM key.
+// 1. /users/{userId}
+//    Owner-only non-secret Google profile metadata.
 //
-// Collection: /users/{userId}
-//   - uid: string (1..128, ^[a-zA-Z0-9_\-]+$, immutable, matches auth.uid)
-//   - displayName?: string (0..120)
-//   - email?: string (0..254)
-//   - photoURL?: string (0..512, ^https://.*)
-//   - storageMode: 'device_local_encrypted'
-//   - createdAt: timestamp (immutable, == request.time on create)
-//   - updatedAt: timestamp (== request.time on create/update)
+// 2. /users/{userId}/sync/vault
+//    Strictly opt-in, owner-only single opaque E2EE AES-256-GCM blob.
+//    Zero plaintext entries, passwords, PINs, TOTP secrets, Sync
+//    Passphrases, or Recovery Keys are ever stored in Firestore.
+//    - Hard size cap <= 750,000 ciphertext chars / 800,000 bytes
+//      (safely below Firestore's 1 MiB limit & $0 Spark free tier).
+//    - Strict monotonic revision increment on every update.
+//    - Action-based affectedKeys allowlists for vault sync vs key re-wrap.
 // ===============================================================
 
 service cloud.firestore {
@@ -62,7 +61,11 @@ service cloud.firestore {
       );
     }
 
-    // Standalone validation blueprint called on both create and update
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Standalone validation blueprint for /users/{userId}
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'storageMode', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'storageMode', 'createdAt', 'updatedAt']) &&
@@ -75,6 +78,93 @@ service cloud.firestore {
         isValidOptionalString(data, 'displayName', 120) &&
         isValidOptionalString(data, 'email', 254) &&
         isValidOptionalHttpsUrl(data, 'photoURL', 512) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Standalone validation blueprint for /users/{userId}/sync/vault
+    function isValidCloudSyncEnvelope(data, userId) {
+      return data.keys().hasAll([
+          'format',
+          'uid',
+          'schemaVersion',
+          'revision',
+          'kdfAlgorithm',
+          'kdfHash',
+          'kdfIterations',
+          'passphraseSaltBase64',
+          'passphraseWrapIvBase64',
+          'passphraseWrappedKeyBase64',
+          'recoverySaltBase64',
+          'recoveryWrapIvBase64',
+          'recoveryWrappedKeyBase64',
+          'cipherAlgorithm',
+          'cipherKeyLength',
+          'payloadIvBase64',
+          'payloadCiphertextBase64',
+          'payloadSizeBytes',
+          'payloadSha256Hex',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'format',
+          'uid',
+          'schemaVersion',
+          'revision',
+          'kdfAlgorithm',
+          'kdfHash',
+          'kdfIterations',
+          'passphraseSaltBase64',
+          'passphraseWrapIvBase64',
+          'passphraseWrappedKeyBase64',
+          'recoverySaltBase64',
+          'recoveryWrapIvBase64',
+          'recoveryWrappedKeyBase64',
+          'cipherAlgorithm',
+          'cipherKeyLength',
+          'payloadIvBase64',
+          'payloadCiphertextBase64',
+          'payloadSizeBytes',
+          'payloadSha256Hex',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isBoundedString(data.format, 1, 32) &&
+        data.format == 'msi-lock-cloud-e2ee-v1' &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.schemaVersion is int &&
+        data.schemaVersion >= 1 &&
+        data.schemaVersion <= 20 &&
+        data.revision is int &&
+        data.revision >= 1 &&
+        data.revision <= 100000000 &&
+        isBoundedString(data.kdfAlgorithm, 1, 16) &&
+        data.kdfAlgorithm == 'PBKDF2' &&
+        isBoundedString(data.kdfHash, 1, 16) &&
+        data.kdfHash == 'SHA-256' &&
+        data.kdfIterations is int &&
+        data.kdfIterations >= 310000 &&
+        data.kdfIterations <= 2000000 &&
+        isBoundedString(data.passphraseSaltBase64, 20, 96) &&
+        isBoundedString(data.passphraseWrapIvBase64, 16, 24) &&
+        isBoundedString(data.passphraseWrappedKeyBase64, 60, 96) &&
+        isBoundedString(data.recoverySaltBase64, 20, 96) &&
+        isBoundedString(data.recoveryWrapIvBase64, 16, 24) &&
+        isBoundedString(data.recoveryWrappedKeyBase64, 60, 96) &&
+        isBoundedString(data.cipherAlgorithm, 1, 16) &&
+        data.cipherAlgorithm == 'AES-GCM' &&
+        data.cipherKeyLength is int &&
+        data.cipherKeyLength == 256 &&
+        isBoundedString(data.payloadIvBase64, 16, 24) &&
+        isBoundedString(data.payloadCiphertextBase64, 24, 750000) &&
+        data.payloadSizeBytes is int &&
+        data.payloadSizeBytes >= 16 &&
+        data.payloadSizeBytes <= 800000 &&
+        isBoundedString(data.payloadSha256Hex, 64, 64) &&
+        data.payloadSha256Hex.matches('^[0-9a-f]{64}$') &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -99,6 +189,61 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
 
       allow delete: if isOwner(userId);
+
+      // Single opaque E2EE vault blob per user at /users/{userId}/sync/vault
+      match /sync/{syncDocId} {
+        allow get: if isOwner(userId) && isValidId(syncDocId) && syncDocId == 'vault';
+        allow list: if false;
+
+        allow create: if isVerifiedUser() &&
+          isOwner(userId) &&
+          isValidId(syncDocId) &&
+          syncDocId == 'vault' &&
+          isValidCloudSyncEnvelope(incoming(), userId) &&
+          incoming().revision == 1 &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedUser() &&
+          isOwner(userId) &&
+          isValidId(syncDocId) &&
+          syncDocId == 'vault' &&
+          isValidCloudSyncEnvelope(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().revision == existing().revision + 1 &&
+          (
+            // Action 1: Sync encrypted vault ciphertext update
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'schemaVersion',
+              'revision',
+              'payloadIvBase64',
+              'payloadCiphertextBase64',
+              'payloadSizeBytes',
+              'payloadSha256Hex',
+              'updatedAt'
+            ]) ||
+            // Action 2: Re-wrap Sync Passphrase envelope only
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'revision',
+              'passphraseSaltBase64',
+              'passphraseWrapIvBase64',
+              'passphraseWrappedKeyBase64',
+              'updatedAt'
+            ]) ||
+            // Action 3: Rotate 24-character Recovery Key envelope only
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'revision',
+              'recoverySaltBase64',
+              'recoveryWrapIvBase64',
+              'recoveryWrappedKeyBase64',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(syncDocId) && syncDocId == 'vault';
+      }
     }
   }
 }

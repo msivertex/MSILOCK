@@ -33,7 +33,11 @@ import { LockScreen } from './components/LockScreen';
 import { NotesWorkspace } from './components/NotesWorkspace';
 import { OpeningIntro } from './components/OpeningIntro';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { SettingsView, type SettingsCategoryId } from './components/SettingsView';
+import {
+  SettingsView,
+  type SettingsCategoryId,
+  type SettingsCloudSyncController,
+} from './components/SettingsView';
 import { SetupScreen } from './components/SetupScreen';
 import { ToastBanner, type ToastTone } from './components/ToastBanner';
 import { TotpModal, type TotpDraft } from './components/TotpModal';
@@ -62,6 +66,29 @@ import {
   type AuthMode,
   type GoogleSessionProfile,
 } from './security/authMode';
+import type {
+  CloudSyncSessionMaterial,
+  CloudSyncUnlockMethod,
+} from './security/cloudSyncCrypto';
+import {
+  CLOUD_SYNC_DEBOUNCE_MS,
+  CLOUD_SYNC_MANUAL_THROTTLE_MS,
+  CLOUD_SYNC_MIN_AUTO_WRITE_INTERVAL_MS,
+  DEFAULT_CLOUD_SYNC_LOCAL_PREFS,
+  changeCloudSyncPassphraseRemote,
+  createFirestoreCloudSyncStore,
+  loadCloudSyncLocalPrefs,
+  resolveCloudSyncConflict,
+  rotateCloudSyncRecoveryKeyRemote,
+  saveCloudSyncLocalPrefs,
+  setupInitialCloudSync,
+  syncLocalVaultToCloud,
+  unlockAndInspectCloudSync,
+  type CloudSyncConflictState,
+  type CloudSyncConflictStrategy,
+  type CloudSyncErrorCode,
+  type CloudSyncLocalPrefs,
+} from './security/cloudSyncService';
 import {
   loadOrCreateEncryptedGoogleVault,
   saveEncryptedGoogleVault,
@@ -205,6 +232,23 @@ export default function App() {
   const [googleError, setGoogleError] = useState<string | null>(null);
   const googleAuthStatus = useMemo(() => getGoogleAuthStatus(), []);
   const authVisibility = useMemo(() => getAuthFeatureVisibility(authMode), [authMode]);
+
+  // Opt-in Google Encrypted Cloud Sync (OFF by default; keys held strictly in memory)
+  const cloudSyncStoreRef = useRef(createFirestoreCloudSyncStore());
+  const cloudSyncSessionRef = useRef<CloudSyncSessionMaterial | null>(null);
+  const cloudSyncDebounceTimerRef = useRef<number | null>(null);
+  const cloudSyncLastAutoWriteAtRef = useRef<number>(0);
+  const cloudSyncLastManualSyncAtRef = useRef<number>(0);
+  const [cloudSyncPrefs, setCloudSyncPrefs] = useState<CloudSyncLocalPrefs>(
+    DEFAULT_CLOUD_SYNC_LOCAL_PREFS
+  );
+  const [cloudSyncSessionUnlocked, setCloudSyncSessionUnlocked] = useState(false);
+  const [cloudSyncRemoteExists, setCloudSyncRemoteExists] = useState<boolean | null>(null);
+  const [cloudSyncBusy, setCloudSyncBusy] = useState(false);
+  const [cloudSyncError, setCloudSyncError] = useState<CloudSyncErrorCode | null>(null);
+  const [cloudSyncNotice, setCloudSyncNotice] = useState<string | null>(null);
+  const [cloudSyncConflict, setCloudSyncConflict] = useState<CloudSyncConflictState | null>(null);
+
   const [metadata, setMetadata] = useState<VaultMetadata | null>(null);
   const [language, setLanguage] = useState<AppLanguage>('en');
   const [lockReason, setLockReason] = useState<LockReason>(null);
@@ -1887,6 +1931,9 @@ export default function App() {
             updatedAt,
           });
           setVault(stamped);
+          if (cloudSyncPrefs.enabled) {
+            scheduleCloudSyncAfterLocalSaveRef.current(stamped);
+          }
           return { ok: true };
         } catch (err) {
           const msg = handleStorageWriteError(err);
@@ -1955,6 +2002,7 @@ export default function App() {
       authMode,
       googleSession,
       metadata,
+      cloudSyncPrefs.enabled,
       staleTabWarning,
       lockVaultNow,
       t.multiTabConflictBody,
@@ -2586,10 +2634,627 @@ export default function App() {
     [authVisibility.showAiImport, vault, persistVaultPayload, showToast, t]
   );
 
+  // Load non-secret per-user Cloud Sync preferences whenever Google UID changes
+  useEffect(() => {
+    if (cloudSyncDebounceTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(cloudSyncDebounceTimerRef.current);
+      cloudSyncDebounceTimerRef.current = null;
+    }
+    cloudSyncSessionRef.current = null;
+    setCloudSyncSessionUnlocked(false);
+    setCloudSyncRemoteExists(null);
+    setCloudSyncError(null);
+    setCloudSyncNotice(null);
+    setCloudSyncConflict(null);
+    if (authMode === 'google' && googleSession?.uid) {
+      setCloudSyncPrefs(loadCloudSyncLocalPrefs(googleSession.uid));
+    } else {
+      setCloudSyncPrefs(DEFAULT_CLOUD_SYNC_LOCAL_PREFS);
+    }
+  }, [authMode, googleSession?.uid]);
+
+  const updateCloudSyncPrefsForActiveUser = useCallback(
+    (updater: (prev: CloudSyncLocalPrefs) => CloudSyncLocalPrefs) => {
+      setCloudSyncPrefs((prev) => {
+        const next = updater(prev);
+        if (googleSession?.uid) {
+          saveCloudSyncLocalPrefs(googleSession.uid, next);
+        }
+        return next;
+      });
+    },
+    [googleSession?.uid]
+  );
+
+  const runCloudSyncPush = useCallback(
+    async (
+      targetVault: VaultPayload,
+      opts?: { manual?: boolean }
+    ): Promise<void> => {
+      if (authMode !== 'google' || !googleSession?.uid) return;
+      const session = cloudSyncSessionRef.current;
+      if (!cloudSyncPrefs.enabled || !session) return;
+
+      if (!isOnline) {
+        updateCloudSyncPrefsForActiveUser((prev) => ({ ...prev, pendingOfflineSync: true }));
+        if (opts?.manual) setCloudSyncError('offline');
+        return;
+      }
+
+      const now = Date.now();
+      if (opts?.manual) {
+        if (now - cloudSyncLastManualSyncAtRef.current < CLOUD_SYNC_MANUAL_THROTTLE_MS) {
+          setCloudSyncError('throttled');
+          return;
+        }
+        cloudSyncLastManualSyncAtRef.current = now;
+      } else if (now - cloudSyncLastAutoWriteAtRef.current < CLOUD_SYNC_MIN_AUTO_WRITE_INTERVAL_MS) {
+        return;
+      }
+
+      const expectedRevision = cloudSyncPrefs.lastSyncedRevision;
+      if (expectedRevision === null) {
+        setCloudSyncError('remote_not_found');
+        return;
+      }
+
+      setCloudSyncBusy(true);
+      setCloudSyncError(null);
+      try {
+        const res = await syncLocalVaultToCloud({
+          uid: googleSession.uid,
+          vault: targetVault,
+          session,
+          expectedRevision,
+          lastSyncedHash: cloudSyncPrefs.lastSyncedHash,
+          store: cloudSyncStoreRef.current,
+        });
+
+        if (!res.ok) {
+          if (res.code === 'revision_conflict') {
+            setCloudSyncConflict(res.conflict);
+            setCloudSyncError('revision_conflict');
+            return;
+          }
+          if (res.code === 'offline') {
+            updateCloudSyncPrefsForActiveUser((prev) => ({ ...prev, pendingOfflineSync: true }));
+          }
+          setCloudSyncError(res.code);
+          return;
+        }
+
+        if (!res.skippedNoOp) {
+          cloudSyncLastAutoWriteAtRef.current = Date.now();
+        }
+        setCloudSyncConflict(null);
+        updateCloudSyncPrefsForActiveUser((prev) => ({
+          ...prev,
+          enabled: true,
+          lastSyncedRevision: res.revision,
+          lastSyncedAt: Date.now(),
+          lastSyncedHash: res.contentHash,
+          lastPayloadBytes: res.payloadSizeBytes,
+          pendingOfflineSync: false,
+        }));
+        if (opts?.manual) {
+          setCloudSyncNotice(
+            language === 'bn'
+              ? res.skippedNoOp
+                ? 'ক্লাউড কপি ইতিমধ্যেই আপ-টু-ডেট আছে।'
+                : `এনক্রিপ্টেড ক্লাউড কপি আপডেট হয়েছে (Rev ${res.revision})।`
+              : res.skippedNoOp
+                ? 'Cloud copy is already up to date (no extra write used).'
+                : `Encrypted cloud copy synced (Rev ${res.revision}).`
+          );
+        }
+      } finally {
+        setCloudSyncBusy(false);
+      }
+    },
+    [
+      authMode,
+      googleSession?.uid,
+      cloudSyncPrefs.enabled,
+      cloudSyncPrefs.lastSyncedRevision,
+      cloudSyncPrefs.lastSyncedHash,
+      isOnline,
+      updateCloudSyncPrefsForActiveUser,
+      language,
+    ]
+  );
+
+  const scheduleCloudSyncAfterLocalSaveRef = useRef<(nextVault: VaultPayload) => void>(() => {});
+
+  useEffect(() => {
+    scheduleCloudSyncAfterLocalSaveRef.current = (nextVault: VaultPayload) => {
+      if (authMode !== 'google' || !googleSession?.uid || !cloudSyncPrefs.enabled) return;
+      if (!isOnline) {
+        updateCloudSyncPrefsForActiveUser((prev) => ({ ...prev, pendingOfflineSync: true }));
+        return;
+      }
+      if (!cloudSyncSessionRef.current) {
+        updateCloudSyncPrefsForActiveUser((prev) => ({ ...prev, pendingOfflineSync: true }));
+        return;
+      }
+      if (typeof window === 'undefined') return;
+      if (cloudSyncDebounceTimerRef.current !== null) {
+        window.clearTimeout(cloudSyncDebounceTimerRef.current);
+      }
+      cloudSyncDebounceTimerRef.current = window.setTimeout(() => {
+        cloudSyncDebounceTimerRef.current = null;
+        void runCloudSyncPush(nextVault, { manual: false });
+      }, CLOUD_SYNC_DEBOUNCE_MS);
+    };
+  }, [
+    authMode,
+    googleSession?.uid,
+    cloudSyncPrefs.enabled,
+    isOnline,
+    updateCloudSyncPrefsForActiveUser,
+    runCloudSyncPush,
+  ]);
+
+  // Retry once automatically when returning online with a queued offline edit and unlocked session
+  useEffect(() => {
+    if (
+      isOnline &&
+      authMode === 'google' &&
+      googleSession?.uid &&
+      cloudSyncPrefs.enabled &&
+      cloudSyncPrefs.pendingOfflineSync &&
+      cloudSyncSessionUnlocked &&
+      vault
+    ) {
+      void runCloudSyncPush(vault, { manual: false });
+    }
+  }, [
+    isOnline,
+    authMode,
+    googleSession?.uid,
+    cloudSyncPrefs.enabled,
+    cloudSyncPrefs.pendingOfflineSync,
+    cloudSyncSessionUnlocked,
+    vault,
+    runCloudSyncPush,
+  ]);
+
+  const handleCloudSyncCheckRemote = useCallback(async () => {
+    if (authMode !== 'google' || !googleSession?.uid) {
+      setCloudSyncError('not_signed_in');
+      return;
+    }
+    setCloudSyncBusy(true);
+    setCloudSyncError(null);
+    setCloudSyncNotice(null);
+    try {
+      const read = await cloudSyncStoreRef.current.getEnvelope(googleSession.uid);
+      if (!read.ok) {
+        setCloudSyncError(read.code);
+        return;
+      }
+      setCloudSyncRemoteExists(read.exists);
+    } finally {
+      setCloudSyncBusy(false);
+    }
+  }, [authMode, googleSession?.uid]);
+
+  const handleCloudSyncSetup = useCallback(
+    async (params: {
+      syncPassphrase: string;
+      recoveryKey: string;
+    }): Promise<{ ok: boolean; code?: CloudSyncErrorCode }> => {
+      if (authMode !== 'google' || !googleSession?.uid || !vault) {
+        setCloudSyncError('not_signed_in');
+        return { ok: false, code: 'not_signed_in' };
+      }
+      setCloudSyncBusy(true);
+      setCloudSyncError(null);
+      setCloudSyncNotice(null);
+      try {
+        const res = await setupInitialCloudSync({
+          uid: googleSession.uid,
+          vault,
+          syncPassphrase: params.syncPassphrase,
+          recoveryKey: params.recoveryKey,
+          store: cloudSyncStoreRef.current,
+        });
+        if (!res.ok) {
+          if (res.code === 'remote_already_exists') {
+            setCloudSyncRemoteExists(true);
+          }
+          setCloudSyncError(res.code);
+          return { ok: false, code: res.code };
+        }
+        cloudSyncSessionRef.current = res.session;
+        setCloudSyncSessionUnlocked(true);
+        setCloudSyncRemoteExists(true);
+        setCloudSyncConflict(null);
+        cloudSyncLastAutoWriteAtRef.current = Date.now();
+        updateCloudSyncPrefsForActiveUser(() => ({
+          enabled: true,
+          lastSyncedRevision: res.envelope.revision,
+          lastSyncedAt: Date.now(),
+          lastSyncedHash: res.contentHash,
+          lastPayloadBytes: res.envelope.payloadSizeBytes,
+          pendingOfflineSync: false,
+        }));
+        setCloudSyncNotice(
+          language === 'bn'
+            ? 'এনক্রিপ্টেড ক্লাউড সিঙ্ক চালু হয়েছে এবং প্রথম এনক্রিপ্টেড ব্লব সংরক্ষিত হয়েছে।'
+            : 'Encrypted Cloud Sync is now enabled and your initial encrypted blob has been uploaded.'
+        );
+        return { ok: true };
+      } finally {
+        setCloudSyncBusy(false);
+      }
+    },
+    [authMode, googleSession?.uid, vault, updateCloudSyncPrefsForActiveUser, language]
+  );
+
+  const handleCloudSyncUnlockOrRestore = useCallback(
+    async (params: {
+      secret: string;
+      method: CloudSyncUnlockMethod;
+    }): Promise<{ ok: boolean; code?: CloudSyncErrorCode }> => {
+      if (authMode !== 'google' || !googleSession?.uid || !vault || !metadata) {
+        setCloudSyncError('not_signed_in');
+        return { ok: false, code: 'not_signed_in' };
+      }
+      setCloudSyncBusy(true);
+      setCloudSyncError(null);
+      setCloudSyncNotice(null);
+      try {
+        const res = await unlockAndInspectCloudSync({
+          uid: googleSession.uid,
+          localVault: vault,
+          secret: params.secret,
+          method: params.method,
+          store: cloudSyncStoreRef.current,
+        });
+        if (!res.ok) {
+          if (res.code === 'remote_not_found') {
+            setCloudSyncRemoteExists(false);
+          }
+          setCloudSyncError(res.code);
+          return { ok: false, code: res.code };
+        }
+        cloudSyncSessionRef.current = res.session;
+        setCloudSyncSessionUnlocked(true);
+        setCloudSyncRemoteExists(true);
+
+        if (res.status === 'conflict' && res.conflict) {
+          setCloudSyncConflict(res.conflict);
+          updateCloudSyncPrefsForActiveUser((prev) => ({
+            ...prev,
+            enabled: true,
+            lastSyncedRevision: res.remoteEnvelope.revision,
+            lastPayloadBytes: res.remoteEnvelope.payloadSizeBytes,
+          }));
+          return { ok: true };
+        }
+
+        if (res.status === 'restored_remote') {
+          const { updatedAt } = await saveEncryptedGoogleVault(
+            googleSession.uid,
+            res.remoteVault,
+            metadata.createdAt
+          );
+          setMetadata({ ...metadata, updatedAt });
+          setVault(res.remoteVault);
+        }
+
+        setCloudSyncConflict(null);
+        updateCloudSyncPrefsForActiveUser(() => ({
+          enabled: true,
+          lastSyncedRevision: res.remoteEnvelope.revision,
+          lastSyncedAt: Date.now(),
+          lastSyncedHash: res.contentHash,
+          lastPayloadBytes: res.remoteEnvelope.payloadSizeBytes,
+          pendingOfflineSync: false,
+        }));
+        setCloudSyncNotice(
+          res.status === 'restored_remote'
+            ? language === 'bn'
+              ? 'ক্লাউড থেকে আপনার এনক্রিপ্টেড ভল্ট সফলভাবে পুনরুদ্ধার হয়েছে।'
+              : 'Your encrypted vault was restored from your Google cloud copy.'
+            : language === 'bn'
+              ? 'এই সেশনের জন্য ক্লাউড সিঙ্ক আনলক হয়েছে।'
+              : 'Cloud Sync unlocked for this session.'
+        );
+        return { ok: true };
+      } finally {
+        setCloudSyncBusy(false);
+      }
+    },
+    [authMode, googleSession?.uid, vault, metadata, updateCloudSyncPrefsForActiveUser, language]
+  );
+
+  const handleCloudSyncResolveConflict = useCallback(
+    async (strategy: CloudSyncConflictStrategy) => {
+      if (
+        authMode !== 'google' ||
+        !googleSession?.uid ||
+        !metadata ||
+        !cloudSyncConflict ||
+        !cloudSyncSessionRef.current
+      ) {
+        return;
+      }
+      setCloudSyncBusy(true);
+      setCloudSyncError(null);
+      setCloudSyncNotice(null);
+      try {
+        const res = await resolveCloudSyncConflict({
+          uid: googleSession.uid,
+          conflict: cloudSyncConflict,
+          strategy,
+          session: cloudSyncSessionRef.current,
+          store: cloudSyncStoreRef.current,
+        });
+        if (!res.ok) {
+          if (res.code === 'revision_conflict') {
+            setCloudSyncConflict(res.conflict);
+          }
+          setCloudSyncError(res.code);
+          return;
+        }
+        const { updatedAt } = await saveEncryptedGoogleVault(
+          googleSession.uid,
+          res.resolvedVault,
+          metadata.createdAt
+        );
+        setMetadata({ ...metadata, updatedAt });
+        setVault(res.resolvedVault);
+        setCloudSyncConflict(null);
+        cloudSyncLastAutoWriteAtRef.current = Date.now();
+        updateCloudSyncPrefsForActiveUser(() => ({
+          enabled: true,
+          lastSyncedRevision: res.revision,
+          lastSyncedAt: Date.now(),
+          lastSyncedHash: res.contentHash,
+          lastPayloadBytes: res.payloadSizeBytes,
+          pendingOfflineSync: false,
+        }));
+        setCloudSyncNotice(
+          language === 'bn'
+            ? `সিঙ্ক সংঘাত সমাধান হয়েছে (Rev ${res.revision})।`
+            : `Sync conflict resolved safely (Rev ${res.revision}).`
+        );
+      } finally {
+        setCloudSyncBusy(false);
+      }
+    },
+    [
+      authMode,
+      googleSession?.uid,
+      metadata,
+      cloudSyncConflict,
+      updateCloudSyncPrefsForActiveUser,
+      language,
+    ]
+  );
+
+  const handleCloudSyncDisable = useCallback(() => {
+    if (cloudSyncDebounceTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(cloudSyncDebounceTimerRef.current);
+      cloudSyncDebounceTimerRef.current = null;
+    }
+    cloudSyncSessionRef.current = null;
+    setCloudSyncSessionUnlocked(false);
+    setCloudSyncConflict(null);
+    setCloudSyncError(null);
+    updateCloudSyncPrefsForActiveUser((prev) => ({
+      ...prev,
+      enabled: false,
+      pendingOfflineSync: false,
+    }));
+    setCloudSyncNotice(
+      language === 'bn'
+        ? 'ক্লাউড সিঙ্ক বন্ধ করা হয়েছে। আপনার লোকাল ভল্ট এবং ক্লাউড কপি অক্ষত আছে।'
+        : 'Cloud Sync turned OFF. Your local vault and existing cloud copy were not deleted.'
+    );
+  }, [updateCloudSyncPrefsForActiveUser, language]);
+
+  const handleCloudSyncLockSession = useCallback(() => {
+    if (cloudSyncDebounceTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(cloudSyncDebounceTimerRef.current);
+      cloudSyncDebounceTimerRef.current = null;
+    }
+    cloudSyncSessionRef.current = null;
+    setCloudSyncSessionUnlocked(false);
+    setCloudSyncNotice(
+      language === 'bn'
+        ? 'এই সেশনের ক্লাউড সিঙ্ক কী লক করা হয়েছে।'
+        : 'Cloud Sync key locked for this session.'
+    );
+  }, [language]);
+
+  const handleCloudSyncChangePassphrase = useCallback(
+    async (params: {
+      currentSecret: string;
+      currentMethod: CloudSyncUnlockMethod;
+      newPassphrase: string;
+    }): Promise<{ ok: boolean; code?: CloudSyncErrorCode }> => {
+      if (authMode !== 'google' || !googleSession?.uid) {
+        return { ok: false, code: 'not_signed_in' };
+      }
+      setCloudSyncBusy(true);
+      setCloudSyncError(null);
+      setCloudSyncNotice(null);
+      try {
+        const res = await changeCloudSyncPassphraseRemote({
+          uid: googleSession.uid,
+          currentSecret: params.currentSecret,
+          currentMethod: params.currentMethod,
+          newPassphrase: params.newPassphrase,
+          store: cloudSyncStoreRef.current,
+        });
+        if (!res.ok) {
+          setCloudSyncError(res.code);
+          return { ok: false, code: res.code };
+        }
+        cloudSyncSessionRef.current = res.session;
+        setCloudSyncSessionUnlocked(true);
+        updateCloudSyncPrefsForActiveUser((prev) => ({
+          ...prev,
+          lastSyncedRevision: res.envelope.revision,
+          lastSyncedAt: Date.now(),
+        }));
+        setCloudSyncNotice(
+          language === 'bn'
+            ? 'সিঙ্ক পাসফ্রেজ আপডেট হয়েছে (ভল্ট পুনরায় এনক্রিপ্ট না করেই রি-র‍্যাপ সম্পন্ন)।'
+            : 'Sync Passphrase updated via key re-wrap.'
+        );
+        return { ok: true };
+      } finally {
+        setCloudSyncBusy(false);
+      }
+    },
+    [authMode, googleSession?.uid, updateCloudSyncPrefsForActiveUser, language]
+  );
+
+  const handleCloudSyncRotateRecoveryKey = useCallback(
+    async (params: {
+      currentSecret: string;
+      currentMethod: CloudSyncUnlockMethod;
+      newRecoveryKey: string;
+    }): Promise<{ ok: boolean; code?: CloudSyncErrorCode }> => {
+      if (authMode !== 'google' || !googleSession?.uid) {
+        return { ok: false, code: 'not_signed_in' };
+      }
+      setCloudSyncBusy(true);
+      setCloudSyncError(null);
+      setCloudSyncNotice(null);
+      try {
+        const res = await rotateCloudSyncRecoveryKeyRemote({
+          uid: googleSession.uid,
+          currentSecret: params.currentSecret,
+          currentMethod: params.currentMethod,
+          newRecoveryKey: params.newRecoveryKey,
+          store: cloudSyncStoreRef.current,
+        });
+        if (!res.ok) {
+          setCloudSyncError(res.code);
+          return { ok: false, code: res.code };
+        }
+        cloudSyncSessionRef.current = res.session;
+        setCloudSyncSessionUnlocked(true);
+        updateCloudSyncPrefsForActiveUser((prev) => ({
+          ...prev,
+          lastSyncedRevision: res.envelope.revision,
+          lastSyncedAt: Date.now(),
+        }));
+        setCloudSyncNotice(
+          language === 'bn'
+            ? 'নতুন ২৪-অক্ষরের রিকভারি কী সংরক্ষিত হয়েছে এবং আগের কী অকার্যকর হয়েছে।'
+            : '24-character Recovery Key rotated; the previous key is now invalidated.'
+        );
+        return { ok: true };
+      } finally {
+        setCloudSyncBusy(false);
+      }
+    },
+    [authMode, googleSession?.uid, updateCloudSyncPrefsForActiveUser, language]
+  );
+
+  const handleCloudSyncDeleteCopy = useCallback(async (): Promise<{
+    ok: boolean;
+    code?: CloudSyncErrorCode;
+  }> => {
+    if (authMode !== 'google' || !googleSession?.uid) {
+      return { ok: false, code: 'not_signed_in' };
+    }
+    setCloudSyncBusy(true);
+    setCloudSyncError(null);
+    setCloudSyncNotice(null);
+    try {
+      const res = await cloudSyncStoreRef.current.deleteEnvelope(googleSession.uid);
+      if (!res.ok) {
+        setCloudSyncError(res.code);
+        return { ok: false, code: res.code };
+      }
+      if (cloudSyncDebounceTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(cloudSyncDebounceTimerRef.current);
+        cloudSyncDebounceTimerRef.current = null;
+      }
+      cloudSyncSessionRef.current = null;
+      setCloudSyncSessionUnlocked(false);
+      setCloudSyncRemoteExists(false);
+      setCloudSyncConflict(null);
+      updateCloudSyncPrefsForActiveUser(() => ({ ...DEFAULT_CLOUD_SYNC_LOCAL_PREFS }));
+      setCloudSyncNotice(
+        language === 'bn'
+          ? 'Firestore থেকে এনক্রিপ্টেড ক্লাউড কপি মুছে ফেলা হয়েছে। আপনার লোকাল ভল্ট অক্ষত আছে।'
+          : 'Encrypted cloud copy deleted from Firestore. Your local vault remains intact.'
+      );
+      return { ok: true };
+    } finally {
+      setCloudSyncBusy(false);
+    }
+  }, [authMode, googleSession?.uid, updateCloudSyncPrefsForActiveUser, language]);
+
+  const settingsCloudSyncController: SettingsCloudSyncController = useMemo(
+    () => ({
+      prefs: cloudSyncPrefs,
+      isSessionUnlocked: cloudSyncSessionUnlocked,
+      remoteExists: cloudSyncRemoteExists,
+      busy: cloudSyncBusy,
+      errorCode: cloudSyncError,
+      statusNotice: cloudSyncNotice,
+      conflictState: cloudSyncConflict,
+      onCheckRemote: handleCloudSyncCheckRemote,
+      onSetupSync: handleCloudSyncSetup,
+      onUnlockOrRestore: handleCloudSyncUnlockOrRestore,
+      onSyncNow: async () => {
+        if (vault) await runCloudSyncPush(vault, { manual: true });
+      },
+      onDisableSync: handleCloudSyncDisable,
+      onLockSession: handleCloudSyncLockSession,
+      onResolveConflict: handleCloudSyncResolveConflict,
+      onChangePassphrase: handleCloudSyncChangePassphrase,
+      onRotateRecoveryKey: handleCloudSyncRotateRecoveryKey,
+      onDeleteCloudCopy: handleCloudSyncDeleteCopy,
+      onClearFeedback: () => {
+        setCloudSyncError(null);
+        setCloudSyncNotice(null);
+      },
+    }),
+    [
+      cloudSyncPrefs,
+      cloudSyncSessionUnlocked,
+      cloudSyncRemoteExists,
+      cloudSyncBusy,
+      cloudSyncError,
+      cloudSyncNotice,
+      cloudSyncConflict,
+      handleCloudSyncCheckRemote,
+      handleCloudSyncSetup,
+      handleCloudSyncUnlockOrRestore,
+      vault,
+      runCloudSyncPush,
+      handleCloudSyncDisable,
+      handleCloudSyncLockSession,
+      handleCloudSyncResolveConflict,
+      handleCloudSyncChangePassphrase,
+      handleCloudSyncRotateRecoveryKey,
+      handleCloudSyncDeleteCopy,
+    ]
+  );
+
   // Strict Offline-vs-Google isolation: signing out / switching back signs out Firebase Auth,
-  // clears only in-memory Google session state, and reloads existing local offline metadata
-  // without ever modifying, merging, or deleting the offline vault.
+  // clears only in-memory Google session state (including Cloud Sync DEK), and reloads existing
+  // local offline metadata without ever modifying, merging, or deleting the offline vault.
   const handleSignOutGoogleToOffline = useCallback(async () => {
+    if (cloudSyncDebounceTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(cloudSyncDebounceTimerRef.current);
+      cloudSyncDebounceTimerRef.current = null;
+    }
+    cloudSyncSessionRef.current = null;
+    setCloudSyncSessionUnlocked(false);
+    setCloudSyncRemoteExists(null);
+    setCloudSyncConflict(null);
+    setCloudSyncError(null);
+    setCloudSyncNotice(null);
     try {
       await signOutGoogleAccount();
     } catch {
@@ -3839,6 +4504,7 @@ export default function App() {
                 googleProfile={googleSession}
                 onSignOutGoogle={() => void handleSignOutGoogleToOffline()}
                 onSwitchToOffline={() => void handleSignOutGoogleToOffline()}
+                cloudSync={settingsCloudSyncController}
               />
             ) : null}
           </div>

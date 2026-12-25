@@ -125,13 +125,37 @@
       </section>
 
       <section>
-        <h2>2. Google Sign-In Usage</h2>
+        <h2>2. Google Sign-In &amp; Opt-In Encrypted Cloud Sync</h2>
         <p>
-          If you choose to sign in with Google, Google Sign-In is used solely for account identity
-          and basic profile display (such as your name, email address, and profile photo). MSI LOCK
-          never asks for, sees, handles, or stores your Google password, and does not upload your
-          encrypted vault entries to Google or to cloud servers.
+          If you choose to sign in with Google, Google Sign-In is used for account identity and
+          basic profile display (such as your name, email address, and profile photo). MSI LOCK
+          never asks for, sees, handles, or stores your Google password.
         </p>
+        <p>
+          <strong>Cloud Sync is strictly opt-in and OFF by default.</strong> Unless you explicitly
+          enable Encrypted Cloud Sync in Settings and create a dedicated Sync Passphrase and
+          24-character Recovery Key, your vault never leaves your device.
+        </p>
+        <p>
+          When you opt in to Encrypted Cloud Sync:
+        </p>
+        <ul>
+          <li>
+            Your vault is encrypted on your device with AES-256-GCM before upload. Only one opaque
+            encrypted blob and minimal non-secret sync metadata (revision number, payload size,
+            integrity checksum, and timestamps) are stored under your private user path
+            (<code>/users/{uid}/sync/vault</code>) in Firebase Firestore.
+          </li>
+          <li>
+            Your Sync Passphrase, 24-character Recovery Key, raw encryption key, and plaintext vault
+            data never leave your device and are never stored in Firestore or readable by MSI LOCK,
+            Google, or Firebase.
+          </li>
+          <li>
+            You can turn Cloud Sync OFF at any time (stopping uploads without deleting local data)
+            or permanently delete your encrypted cloud copy from Firestore in Settings.
+          </li>
+        </ul>
       </section>
 
       <section>

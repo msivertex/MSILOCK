@@ -153,8 +153,12 @@ const APP_INFO_EN: AppInfoContentBundle = {
         ],
       },
       {
-        heading: 'Local Backups & Sync',
-        body: 'Encrypted backup files and local sync packages are created on your device with your chosen passphrase/passkey. Once you save or share a file (or export/import a plaintext CSV), protecting or deleting that file on your device is under your control.',
+        heading: 'Local Backups, Local Sync & Optional Google Encrypted Cloud Sync',
+        bullets: [
+          'Offline Mode stays 100% local: encrypted backup files and local sync packages are created on your device with your chosen passphrase/passkey.',
+          'When signed in with Google, Encrypted Cloud Sync is strictly opt-in and OFF by default. If you explicitly enable it and create a dedicated Sync Passphrase + 24-character Recovery Key, MSI LOCK encrypts your vault on-device with AES-256-GCM before storing one opaque blob and minimal non-secret sync metadata in Firebase Firestore (/users/{uid}/sync/vault).',
+          'Your Sync Passphrase, 24-character Recovery Key, raw encryption key, and plaintext entries never leave your device. You can disable sync or permanently delete your encrypted cloud copy in Settings at any time.',
+        ],
       },
       {
         heading: 'Questions & Contact',
@@ -187,6 +191,14 @@ const APP_INFO_EN: AppInfoContentBundle = {
           'Import CSV files and backup/sync archives only from sources you trust.',
           'Plaintext CSV files contain unencrypted secrets; permanently delete them from your device and Downloads folder after importing.',
           'Export a fresh encrypted backup before major imports or restores.',
+        ],
+      },
+      {
+        heading: 'Optional Google Encrypted Cloud Sync (Zero-Knowledge & Free-Tier Limits)',
+        bullets: [
+          'Encrypted Cloud Sync is optional, OFF by default, and available only when signed in with Google.',
+          'Cloud Sync is strictly zero-knowledge: if you lose both your Sync Passphrase and your 24-character Cloud Sync Recovery Key, neither MSI LOCK nor Firebase can decrypt your cloud copy.',
+          'Cloud Sync enforces free-tier single-blob size limits and rate controls, prompts you to resolve sync conflicts (never silently overwriting), and lets you delete your remote blob in Settings while keeping your local vault intact.',
         ],
       },
       {
@@ -378,8 +390,12 @@ const APP_INFO_BN: AppInfoContentBundle = {
         ],
       },
       {
-        heading: 'লোকাল ব্যাকআপ ও সিঙ্ক',
-        body: 'এনক্রিপ্টেড ব্যাকআপ ফাইল ও লোকাল সিঙ্ক প্যাকেজ আপনার নির্ধারিত পাসফ্রেজ দিয়ে ডিভাইসেই তৈরি হয়। ফাইল সংরক্ষণ বা প্লেইনটেক্সট CSV ইম্পোর্টের পর তা মুছে ফেলার দায়িত্ব আপনার নিয়ন্ত্রণে থাকে।',
+        heading: 'লোকাল ব্যাকআপ, লোকাল সিঙ্ক ও ঐচ্ছিক গুগল এনক্রিপ্টেড ক্লাউড সিঙ্ক',
+        bullets: [
+          'অফলাইন মোড ১০০% লোকাল থাকে: এনক্রিপ্টেড ব্যাকআপ ফাইল ও লোকাল সিঙ্ক প্যাকেজ আপনার ডিভাইসেই তৈরি হয়।',
+          'গুগল দিয়ে সাইন-ইন করলে এনক্রিপ্টেড ক্লাউড সিঙ্ক সম্পূর্ণ ঐচ্ছিক ও ডিফল্টভাবে বন্ধ থাকে। আপনি নিজে চালু করে আলাদা সিঙ্ক পাসফ্রেজ ও ২৪-অক্ষরের রিকভারি কী তৈরি করলে, আপলোডের আগেই ডিভাইসে AES-256-GCM এনক্রিপ্ট হয়ে একটি অপাঠ্য ব্লব ও ন্যূনতম নন-সিক্রেট মেটাডেটা Firebase Firestore (/users/{uid}/sync/vault)-এ সংরক্ষিত হয়।',
+          'আপনার সিঙ্ক পাসফ্রেজ, ২৪-অক্ষরের রিকভারি কী, র ডেটা কী বা প্লেইনটেক্সট এন্ট্রি কখনো ডিভাইসের বাইরে যায় না। আপনি যেকোনো সময় সেটিংস থেকে সিঙ্ক বন্ধ করতে বা ক্লাউড কপি স্থায়ীভাবে মুছে ফেলতে পারেন।',
+        ],
       },
       {
         heading: 'প্রশ্ন ও যোগাযোগ',
@@ -412,6 +428,14 @@ const APP_INFO_BN: AppInfoContentBundle = {
           'শুধুমাত্র বিশ্বস্ত উৎস থেকে পাওয়া CSV বা ব্যাকআপ ফাইল ইম্পোর্ট করুন।',
           'প্লেইনটেক্সট CSV ফাইলে আনএনক্রিপ্টেড গোপন তথ্য থাকে; ইম্পোর্ট শেষে ডিভাইস ও ডাউনলোড ফোল্ডার থেকে ফাইলটি স্থায়ীভাবে মুছে ফেলুন।',
           'বড় কোনো ইম্পোর্ট বা রিস্টোরের আগে একটি নতুন এনক্রিপ্টেড ব্যাকআপ সংরক্ষণ করুন।',
+        ],
+      },
+      {
+        heading: 'ঐচ্ছিক গুগল এনক্রিপ্টেড ক্লাউড সিঙ্ক (জিরো-নলেজ ও ফ্রি-টিয়ার সীমা)',
+        bullets: [
+          'এনক্রিপ্টেড ক্লাউড সিঙ্ক সম্পূর্ণ ঐচ্ছিক, ডিফল্টভাবে বন্ধ এবং শুধুমাত্র গুগল সাইন-ইন মোডে উপলব্ধ।',
+          'এটি সম্পূর্ণ জিরো-নলেজ: সিঙ্ক পাসফ্রেজ এবং ২৪-অক্ষরের ক্লাউড রিকভারি কী দুটোই হারিয়ে গেলে MSI LOCK বা Firebase কেউই ক্লাউড কপি ডিক্রিপ্ট করতে পারবে না।',
+          'ক্লাউড সিঙ্ক ফ্রি-টিয়ার ব্লব সাইজ ও রেট লিমিট মেনে চলে, সংঘাতে কখনো নীরবে ওভাররাইট না করে আপনার পছন্দ জানতে চায় এবং লোকাল ভল্ট অক্ষত রেখে ক্লাউড কপি মুছে ফেলার সুবিধা দেয়।',
         ],
       },
       {

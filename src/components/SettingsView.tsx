@@ -7,6 +7,7 @@ import {
   Building2,
   Check,
   ChevronRight,
+  Cloud,
   Database,
   Eye,
   EyeOff,
@@ -18,6 +19,7 @@ import {
   HardDriveDownload,
   HelpCircle,
   History,
+  Image as ImageIcon,
   Info,
   KeyRound,
   Lock,
@@ -81,11 +83,22 @@ import type {
   VaultPayload,
   VaultPreferences,
 } from '../types/vault';
+import type { RoadmapPreviewTabId } from '../data/roadmapPreviews';
+import type { CloudSyncUnlockMethod } from '../security/cloudSyncCrypto';
+import {
+  DEFAULT_CLOUD_SYNC_LOCAL_PREFS,
+  type CloudSyncConflictState,
+  type CloudSyncConflictStrategy,
+  type CloudSyncErrorCode,
+  type CloudSyncLocalPrefs,
+} from '../security/cloudSyncService';
 import { AiImportPanel } from './AiImportPanel';
 import { AppInfoModal } from './AppInfoModal';
 import { BrandMark } from './BrandMark';
+import { CloudSyncPanel } from './CloudSyncPanel';
 import { FirstRunOnboardingCard } from './FirstRunOnboardingCard';
 import { PWAInstallButton } from './PWAInstallButton';
+import { RoadmapPreviewModal } from './RoadmapPreviewModal';
 import { SecurityChecklistCard } from './SecurityChecklistCard';
 
 export type SettingsCategoryId =
@@ -151,6 +164,42 @@ interface SettingsViewProps {
   googleProfile?: GoogleSessionProfile | null;
   onSignOutGoogle?: () => void;
   onSwitchToOffline?: () => void;
+  cloudSync?: SettingsCloudSyncController;
+}
+
+export interface SettingsCloudSyncController {
+  prefs: CloudSyncLocalPrefs;
+  isSessionUnlocked: boolean;
+  remoteExists: boolean | null;
+  busy: boolean;
+  errorCode: CloudSyncErrorCode | null;
+  statusNotice: string | null;
+  conflictState: CloudSyncConflictState | null;
+  onCheckRemote: () => Promise<void>;
+  onSetupSync: (params: {
+    syncPassphrase: string;
+    recoveryKey: string;
+  }) => Promise<{ ok: boolean; code?: CloudSyncErrorCode }>;
+  onUnlockOrRestore: (params: {
+    secret: string;
+    method: CloudSyncUnlockMethod;
+  }) => Promise<{ ok: boolean; code?: CloudSyncErrorCode }>;
+  onSyncNow: () => Promise<void>;
+  onDisableSync: () => void;
+  onLockSession: () => void;
+  onResolveConflict: (strategy: CloudSyncConflictStrategy) => Promise<void>;
+  onChangePassphrase: (params: {
+    currentSecret: string;
+    currentMethod: CloudSyncUnlockMethod;
+    newPassphrase: string;
+  }) => Promise<{ ok: boolean; code?: CloudSyncErrorCode }>;
+  onRotateRecoveryKey: (params: {
+    currentSecret: string;
+    currentMethod: CloudSyncUnlockMethod;
+    newRecoveryKey: string;
+  }) => Promise<{ ok: boolean; code?: CloudSyncErrorCode }>;
+  onDeleteCloudCopy: () => Promise<{ ok: boolean; code?: CloudSyncErrorCode }>;
+  onClearFeedback: () => void;
 }
 
 const PRESET_AUTO_LOCK_VALUES = [1, 5, 15, 30, 0] as const;
@@ -205,6 +254,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   googleProfile = null,
   onSignOutGoogle,
   onSwitchToOffline,
+  cloudSync,
 }) => {
   const { preferences } = metadata;
   const authVisibility = getAuthFeatureVisibility(authMode);
@@ -239,6 +289,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Offline legal, support, security & changelog modal
   const [infoModalTab, setInfoModalTab] = useState<AppInfoTabId | null>(null);
+  const [roadmapModalTab, setRoadmapModalTab] = useState<RoadmapPreviewTabId | null>(null);
   const appInfoBundle = getAppInfoContent(language);
 
   // Focus and scroll management across Settings list <-> detail transitions
@@ -274,7 +325,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Escape returns to Settings category list ONLY when no modal is open
   useEffect(() => {
-    if (currentCategory === null || infoModalTab !== null || suspendEscape) {
+    if (currentCategory === null || infoModalTab !== null || suspendEscape || roadmapModalTab !== null) {
       return;
     }
     if (typeof window === 'undefined') {
@@ -291,7 +342,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentCategory, infoModalTab, suspendEscape, selectCategory]);
+  }, [currentCategory, infoModalTab, roadmapModalTab, suspendEscape, selectCategory]);
 
   const isPresetAutoLock = (PRESET_AUTO_LOCK_VALUES as readonly number[]).includes(
     preferences.autoLockMinutes
@@ -688,16 +739,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     },
     {
       id: 'backup-sync',
-      title: t.settingsCatBackupSyncTitle,
-      description: t.settingsCatBackupSyncDesc,
-      summary: backupSyncStatusSummary,
-      summaryTone:
-        backupStatus.status === 'overdue' || pendingSyncConflicts > 0
+      title: isGoogleMode ? t.settingsCatCloudSyncTitle : t.settingsCatBackupSyncTitle,
+      description: isGoogleMode ? t.settingsCatCloudSyncDesc : t.settingsCatBackupSyncDesc,
+      summary: isGoogleMode
+        ? cloudSync?.conflictState
+          ? t.settingsCloudSyncConflictShort
+          : cloudSync?.prefs.enabled
+            ? cloudSync.isSessionUnlocked
+              ? t.settingsCloudSyncOnShort
+              : t.settingsCloudSyncLockedShort
+            : t.settingsCloudSyncOffShort
+        : backupSyncStatusSummary,
+      summaryTone: isGoogleMode
+        ? cloudSync?.conflictState
+          ? 'warning'
+          : 'default'
+        : backupStatus.status === 'overdue' || pendingSyncConflicts > 0
           ? 'danger'
           : backupStatus.status === 'never'
             ? 'warning'
             : 'default',
-      icon: HardDriveDownload,
+      icon: isGoogleMode ? Cloud : HardDriveDownload,
     },
     {
       id: 'support-about',
@@ -1515,6 +1577,129 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 )}
               </section>
+
+              {/* Encrypted Cloud Sync Quick Entry (Opens Backup & Sync / Cloud Sync detail) */}
+              <section className="msi-list-group overflow-hidden">
+                <button
+                  type="button"
+                  data-settings-cloud-sync-entry="true"
+                  onClick={() => selectCategory('backup-sync')}
+                  className="flex min-h-[58px] sm:min-h-[54px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-slate-50/90 dark:hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-teal-600"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="msi-icon-tile h-9 w-9 shrink-0 bg-teal-500/12 text-teal-700 dark:bg-teal-400/15 dark:text-teal-300">
+                      <Cloud className="h-4.5 w-4.5" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-[15px] sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {t.settingsSecurityCloudSyncEntryTitle}
+                      </p>
+                      <p className="text-[13.5px] sm:text-xs text-slate-600 dark:text-slate-400">
+                        {isGoogleMode
+                          ? t.settingsSecurityCloudSyncEntryDescGoogle
+                          : t.settingsSecurityCloudSyncEntryDescOffline}
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight
+                    className="h-4.5 w-4.5 shrink-0 text-slate-400 dark:text-slate-400"
+                    aria-hidden="true"
+                  />
+                </button>
+              </section>
+
+              {/* Roadmap & Security Previews Hub (Preview-Only · Visible in both Offline & Google modes) */}
+              <section
+                aria-labelledby="settings-roadmap-hub-heading"
+                data-settings-roadmap-hub="true"
+                className="space-y-2"
+              >
+                <div className="px-1 space-y-0.5">
+                  <h2 id="settings-roadmap-hub-heading" className="msi-section-title">
+                    {t.settingsRoadmapHubTitle}
+                  </h2>
+                  <p className="text-[13.5px] sm:text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                    {t.settingsRoadmapHubSubtitle}
+                  </p>
+                </div>
+
+                <div className="msi-list-group overflow-hidden">
+                  <button
+                    type="button"
+                    data-roadmap-row="cloud-sync"
+                    onClick={() => setRoadmapModalTab('cloud-sync')}
+                    className="flex min-h-[58px] sm:min-h-[54px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-slate-50/90 dark:hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-teal-600"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="msi-icon-tile h-9 w-9 shrink-0 bg-teal-500/12 text-teal-700 dark:bg-teal-400/15 dark:text-teal-300">
+                        <Cloud className="h-4.5 w-4.5" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-[15px] sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {t.settingsRoadmapCloudSyncTitle}
+                        </p>
+                        <p className="text-[13.5px] sm:text-xs text-slate-600 dark:text-slate-400">
+                          {t.settingsRoadmapCloudSyncSub}
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight
+                      className="h-4.5 w-4.5 shrink-0 text-slate-400 dark:text-slate-400"
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-roadmap-row="photo-key"
+                    onClick={() => setRoadmapModalTab('photo-key')}
+                    className="flex min-h-[58px] sm:min-h-[54px] w-full items-center justify-between gap-3 border-t border-slate-200/75 dark:border-white/10 px-4 py-3 text-left transition-colors hover:bg-slate-50/90 dark:hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-teal-600"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="msi-icon-tile h-9 w-9 shrink-0 bg-teal-500/12 text-teal-700 dark:bg-teal-400/15 dark:text-teal-300">
+                        <ImageIcon className="h-4.5 w-4.5" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-[15px] sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {t.settingsRoadmapPhotoKeyTitle}
+                        </p>
+                        <p className="text-[13.5px] sm:text-xs text-slate-600 dark:text-slate-400">
+                          {t.settingsRoadmapPhotoKeySub}
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight
+                      className="h-4.5 w-4.5 shrink-0 text-slate-400 dark:text-slate-400"
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-roadmap-row="autofill"
+                    onClick={() => setRoadmapModalTab('autofill')}
+                    className="flex min-h-[58px] sm:min-h-[54px] w-full items-center justify-between gap-3 border-t border-slate-200/75 dark:border-white/10 px-4 py-3 text-left transition-colors hover:bg-slate-50/90 dark:hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-teal-600"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="msi-icon-tile h-9 w-9 shrink-0 bg-teal-500/12 text-teal-700 dark:bg-teal-400/15 dark:text-teal-300">
+                        <KeyRound className="h-4.5 w-4.5" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-[15px] sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {t.settingsRoadmapAutofillTitle}
+                        </p>
+                        <p className="text-[13.5px] sm:text-xs text-slate-600 dark:text-slate-400">
+                          {t.settingsRoadmapAutofillSub}
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight
+                      className="h-4.5 w-4.5 shrink-0 text-slate-400 dark:text-slate-400"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+              </section>
             </div>
           )}
 
@@ -1957,10 +2142,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           )}
 
-          {/* CATEGORY 4: BACKUP & SYNC (Offline mode only; completely hidden in Google mode) */}
+          {/* CATEGORY 4: BACKUP & SYNC (Offline: Local Backup + Local Sync + Local-only Cloud explanation; Google: Opt-in E2EE Cloud Sync only) */}
           {authVisibility.showBackupSyncSettings && currentCategory === 'backup-sync' && (
             <div className="space-y-4 sm:space-y-5">
-              {/* Encrypted Backup & Recovery Status Card */}
+              {/* Opt-In Encrypted Cloud Sync (Google mode) OR Local-Only Explanation (Offline mode) */}
+              <CloudSyncPanel
+                authMode={authMode}
+                language={language}
+                googleProfile={googleProfile}
+                isOnline={isOnline}
+                syncPrefs={cloudSync?.prefs ?? DEFAULT_CLOUD_SYNC_LOCAL_PREFS}
+                isSessionUnlocked={cloudSync?.isSessionUnlocked ?? false}
+                remoteExists={cloudSync?.remoteExists ?? null}
+                busy={cloudSync?.busy ?? false}
+                errorCode={cloudSync?.errorCode ?? null}
+                statusNotice={cloudSync?.statusNotice ?? null}
+                conflictState={cloudSync?.conflictState ?? null}
+                onCheckRemote={cloudSync?.onCheckRemote ?? (async () => {})}
+                onSetupSync={cloudSync?.onSetupSync ?? (async () => ({ ok: false, code: 'not_signed_in' }))}
+                onUnlockOrRestore={
+                  cloudSync?.onUnlockOrRestore ?? (async () => ({ ok: false, code: 'not_signed_in' }))
+                }
+                onSyncNow={cloudSync?.onSyncNow ?? (async () => {})}
+                onDisableSync={cloudSync?.onDisableSync ?? (() => {})}
+                onLockSession={cloudSync?.onLockSession ?? (() => {})}
+                onResolveConflict={cloudSync?.onResolveConflict ?? (async () => {})}
+                onChangePassphrase={
+                  cloudSync?.onChangePassphrase ?? (async () => ({ ok: false, code: 'not_signed_in' }))
+                }
+                onRotateRecoveryKey={
+                  cloudSync?.onRotateRecoveryKey ?? (async () => ({ ok: false, code: 'not_signed_in' }))
+                }
+                onDeleteCloudCopy={
+                  cloudSync?.onDeleteCloudCopy ?? (async () => ({ ok: false, code: 'not_signed_in' }))
+                }
+                onClearFeedback={cloudSync?.onClearFeedback ?? (() => {})}
+                onOpenPreviewPlayground={() => setRoadmapModalTab('cloud-sync')}
+              />
+
+              {/* Encrypted Backup & Recovery Status Card (Offline mode only) */}
+              {authVisibility.showExport && (
               <section
                 id="settings-backup-summary"
                 className="msi-card rounded-2xl p-4 sm:p-6 space-y-4"
@@ -2041,8 +2262,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </dl>
               </section>
+              )}
 
-              {/* Local Device Sync Status Card */}
+              {/* Local Device Sync Status Card (Offline mode only) */}
+              {authVisibility.showSharing && (
               <section
                 id="settings-sync-summary"
                 className="msi-card rounded-2xl p-4 sm:p-6 space-y-4"
@@ -2105,6 +2328,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </dl>
               </section>
+              )}
+
+              {/* Cloud Sync Decision Prep & Encrypted Preview Shortcut (Offline mode) */}
+              {!isGoogleMode && (
+              <section className="msi-list-group overflow-hidden">
+                <button
+                  type="button"
+                  data-backup-cloud-sync-prep="true"
+                  onClick={() => setRoadmapModalTab('cloud-sync')}
+                  className="flex min-h-[58px] sm:min-h-[54px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-slate-50/90 dark:hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-teal-600"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="msi-icon-tile h-9 w-9 shrink-0 bg-teal-500/12 text-teal-700 dark:bg-teal-400/15 dark:text-teal-300">
+                      <Cloud className="h-4.5 w-4.5" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-[15px] sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {t.settingsRoadmapCloudSyncTitle}
+                      </p>
+                      <p className="text-[13.5px] sm:text-xs text-slate-600 dark:text-slate-400">
+                        {t.settingsRoadmapCloudSyncSub}
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight
+                    className="h-4.5 w-4.5 shrink-0 text-slate-400 dark:text-slate-400"
+                    aria-hidden="true"
+                  />
+                </button>
+              </section>
+              )}
             </div>
           )}
 
@@ -2372,6 +2626,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         initialTab={infoModalTab ?? 'privacy'}
         language={language}
         onClose={() => setInfoModalTab(null)}
+      />
+
+      <RoadmapPreviewModal
+        open={roadmapModalTab !== null}
+        initialTab={roadmapModalTab ?? 'cloud-sync'}
+        language={language}
+        onClose={() => setRoadmapModalTab(null)}
       />
     </div>
   );

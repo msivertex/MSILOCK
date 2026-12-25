@@ -32,7 +32,7 @@
         },
         "storageMode": {
           "type": "string",
-          "description": "Explicit indicator that vault secrets stay device-local encrypted and are not stored in Firestore.",
+          "description": "Explicit indicator that vault secrets are encrypted locally on-device before any optional cloud sync.",
           "enum": ["device_local_encrypted"],
           "maxLength": 32
         },
@@ -48,6 +48,132 @@
         }
       },
       "required": ["uid", "storageMode", "createdAt", "updatedAt"]
+    },
+    "CloudSyncVaultEnvelope": {
+      "title": "CloudSyncVaultEnvelope",
+      "description": "Single opaque client-side AES-256-GCM encrypted vault blob per user for strictly opt-in zero-knowledge Google Cloud Sync. Never contains plaintext entries, passwords, TOTP secrets, passphrases, or recovery keys.",
+      "type": "object",
+      "properties": {
+        "format": {
+          "type": "string",
+          "enum": ["msi-lock-cloud-e2ee-v1"],
+          "maxLength": 32
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schemaVersion": {
+          "type": "integer"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "kdfAlgorithm": {
+          "type": "string",
+          "enum": ["PBKDF2"],
+          "maxLength": 16
+        },
+        "kdfHash": {
+          "type": "string",
+          "enum": ["SHA-256"],
+          "maxLength": 16
+        },
+        "kdfIterations": {
+          "type": "integer"
+        },
+        "passphraseSaltBase64": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 96
+        },
+        "passphraseWrapIvBase64": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 24
+        },
+        "passphraseWrappedKeyBase64": {
+          "type": "string",
+          "minLength": 60,
+          "maxLength": 96
+        },
+        "recoverySaltBase64": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 96
+        },
+        "recoveryWrapIvBase64": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 24
+        },
+        "recoveryWrappedKeyBase64": {
+          "type": "string",
+          "minLength": 60,
+          "maxLength": 96
+        },
+        "cipherAlgorithm": {
+          "type": "string",
+          "enum": ["AES-GCM"],
+          "maxLength": 16
+        },
+        "cipherKeyLength": {
+          "type": "integer",
+          "enum": [256]
+        },
+        "payloadIvBase64": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 24
+        },
+        "payloadCiphertextBase64": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 750000
+        },
+        "payloadSizeBytes": {
+          "type": "integer"
+        },
+        "payloadSha256Hex": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "format",
+        "uid",
+        "schemaVersion",
+        "revision",
+        "kdfAlgorithm",
+        "kdfHash",
+        "kdfIterations",
+        "passphraseSaltBase64",
+        "passphraseWrapIvBase64",
+        "passphraseWrappedKeyBase64",
+        "recoverySaltBase64",
+        "recoveryWrapIvBase64",
+        "recoveryWrappedKeyBase64",
+        "cipherAlgorithm",
+        "cipherKeyLength",
+        "payloadIvBase64",
+        "payloadCiphertextBase64",
+        "payloadSizeBytes",
+        "payloadSha256Hex",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -55,7 +181,13 @@
       "schema": {
         "$ref": "#/entities/UserProfile"
       },
-      "description": "Owner-only non-secret Google account profile metadata. Vault contents remain encrypted locally on the device and are never uploaded to Firestore."
+      "description": "Owner-only non-secret Google account profile metadata."
+    },
+    "/users/{userId}/sync/vault": {
+      "schema": {
+        "$ref": "#/entities/CloudSyncVaultEnvelope"
+      },
+      "description": "Single owner-only opaque E2EE AES-256-GCM vault blob for strictly opt-in Google Cloud Sync."
     }
   }
 }

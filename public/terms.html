@@ -127,10 +127,19 @@
       </section>
 
       <section>
-        <h2>3. Optional Google Sign-In</h2>
+        <h2>3. Optional Google Sign-In &amp; Opt-In Encrypted Cloud Sync</h2>
         <p>
-          Google Sign-In is optional and is used only for account identity and profile display
-          within the app. No vault contents are sold or shared with third parties.
+          Google Sign-In is optional. Encrypted Cloud Sync is strictly opt-in (OFF by default) and
+          available only when signed in with Google. If you enable Cloud Sync, your vault is
+          encrypted end-to-end on your device using a dedicated Sync Passphrase and 24-character
+          Recovery Key before an opaque encrypted blob is stored in Firebase Firestore.
+        </p>
+        <p>
+          Because Cloud Sync is zero-knowledge, MSI LOCK cannot reset or decrypt your cloud copy if
+          you lose both your Sync Passphrase and 24-character Recovery Key. Cloud Sync operates
+          under free-tier size and rate limits (including a single-blob size cap) and prompts you to
+          resolve conflicts rather than silently overwriting data. You may disable sync or delete
+          your remote encrypted copy at any time in Settings.
         </p>
       </section>
 

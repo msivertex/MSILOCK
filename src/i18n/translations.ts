@@ -881,6 +881,15 @@ export interface Translations {
   settingsCatVaultDataDesc: string;
   settingsCatBackupSyncTitle: string;
   settingsCatBackupSyncDesc: string;
+  settingsCatCloudSyncTitle: string;
+  settingsCatCloudSyncDesc: string;
+  settingsCloudSyncOffShort: string;
+  settingsCloudSyncOnShort: string;
+  settingsCloudSyncLockedShort: string;
+  settingsCloudSyncConflictShort: string;
+  settingsSecurityCloudSyncEntryTitle: string;
+  settingsSecurityCloudSyncEntryDescGoogle: string;
+  settingsSecurityCloudSyncEntryDescOffline: string;
   settingsCatSupportAboutTitle: string;
   settingsCatSupportAboutDesc: string;
   settingsSoundOnShort: string;
@@ -999,6 +1008,15 @@ export interface Translations {
   appVersionLabel: string;
   aboutDocsHubTitle: string;
   aboutDocsHubSubtitle: string;
+  settingsRoadmapHubTitle: string;
+  settingsRoadmapHubSubtitle: string;
+  settingsRoadmapCloudSyncTitle: string;
+  settingsRoadmapCloudSyncSub: string;
+  settingsRoadmapPhotoKeyTitle: string;
+  settingsRoadmapPhotoKeySub: string;
+  settingsRoadmapAutofillTitle: string;
+  settingsRoadmapAutofillSub: string;
+  settingsRoadmapPreviewTag: string;
   aboutTagline: string;
   aboutByLine: string;
   aboutNameMeaningTitle: string;
@@ -2342,6 +2360,15 @@ const en: Translations = {
   settingsCatVaultDataDesc: 'Trash, local storage health, PWA install, and vault reset',
   settingsCatBackupSyncTitle: 'Backup & Sync',
   settingsCatBackupSyncDesc: 'Encrypted backup status, Recovery Key, and local device sync',
+  settingsCatCloudSyncTitle: 'Cloud Sync',
+  settingsCatCloudSyncDesc: 'Optional end-to-end encrypted Firebase sync (OFF by default)',
+  settingsCloudSyncOffShort: 'OFF (Opt-In)',
+  settingsCloudSyncOnShort: 'Encrypted Sync ON',
+  settingsCloudSyncLockedShort: 'Unlock on this device',
+  settingsCloudSyncConflictShort: 'Sync conflict pending',
+  settingsSecurityCloudSyncEntryTitle: 'Encrypted Cloud Sync',
+  settingsSecurityCloudSyncEntryDescGoogle: 'Opt-in zero-knowledge Firebase sync (OFF by default)',
+  settingsSecurityCloudSyncEntryDescOffline: 'Local-only in Offline Mode · requires Google sign-in',
   settingsCatSupportAboutTitle: 'Support & About',
   settingsCatSupportAboutDesc: 'About MSI LOCK, offline legal docs, FAQs, and technical specs',
   settingsSoundOnShort: 'Sound On',
@@ -2485,6 +2512,19 @@ const en: Translations = {
   aboutDocsHubTitle: 'Legal, Security & Help',
   aboutDocsHubSubtitle:
     'Privacy Policy, Terms of Use, offline FAQs, Security Overview, and What’s New are bundled locally inside MSI LOCK.',
+  settingsRoadmapHubTitle: 'Roadmap & Security Previews',
+  settingsRoadmapHubSubtitle:
+    'Preview-only guides and architecture prep — no live cloud sync or billing enabled.',
+  settingsRoadmapCloudSyncTitle: 'Google Cloud Sync Decision Prep',
+  settingsRoadmapCloudSyncSub:
+    'Compare Firestore, Drive appDataFolder & local-only + dummy AES-256-GCM simulator',
+  settingsRoadmapPhotoKeyTitle: 'Photo Key Setup Guide',
+  settingsRoadmapPhotoKeySub:
+    'Step-by-step exact-byte rules, compression warnings & lockout prevention',
+  settingsRoadmapAutofillTitle: 'Autofill Save-Prompt Feasibility',
+  settingsRoadmapAutofillSub:
+    'Android, iOS & Web PWA capability audit + simulated save-prompt preview',
+  settingsRoadmapPreviewTag: 'Preview',
   aboutTagline: 'MSI LOCK — Your information, protected in your custody.',
   aboutByLine: 'by MSI Vertex',
   aboutNameMeaningTitle: 'The Meaning Behind MSI LOCK',
@@ -3936,6 +3976,15 @@ const bn: Translations = {
   settingsCatVaultDataDesc: 'ট্র্যাশ, লোকাল স্টোরেজ, PWA ইনস্টল ও ভল্ট রিসেট',
   settingsCatBackupSyncTitle: 'ব্যাকআপ ও সিঙ্ক',
   settingsCatBackupSyncDesc: 'এনক্রিপ্টেড ব্যাকআপ, রিকভারি কী এবং লোকাল ডিভাইস সিঙ্ক',
+  settingsCatCloudSyncTitle: 'ক্লাউড সিঙ্ক',
+  settingsCatCloudSyncDesc: 'ঐচ্ছিক এন্ড-টু-এন্ড এনক্রিপ্টেড Firebase সিঙ্ক (ডিফল্টভাবে বন্ধ)',
+  settingsCloudSyncOffShort: 'বন্ধ (ঐচ্ছিক)',
+  settingsCloudSyncOnShort: 'এনক্রিপ্টেড সিঙ্ক চালু',
+  settingsCloudSyncLockedShort: 'এই ডিভাইসে আনলক করুন',
+  settingsCloudSyncConflictShort: 'সিঙ্ক সংঘাত অপেক্ষমাণ',
+  settingsSecurityCloudSyncEntryTitle: 'এনক্রিপ্টেড ক্লাউড সিঙ্ক',
+  settingsSecurityCloudSyncEntryDescGoogle: 'ঐচ্ছিক জিরো-নলেজ Firebase সিঙ্ক (ডিফল্টভাবে বন্ধ)',
+  settingsSecurityCloudSyncEntryDescOffline: 'অফলাইন মোডে শুধুমাত্র লোকাল · গুগল সাইন-ইন প্রয়োজন',
   settingsCatSupportAboutTitle: 'সহায়তা ও পরিচিতি',
   settingsCatSupportAboutDesc: 'MSI LOCK পরিচিতি, অফলাইন আইনি তথ্য, প্রশ্নোত্তর ও কারিগরি তথ্য',
   settingsSoundOnShort: 'সাউন্ড চালু',
@@ -4076,6 +4125,19 @@ const bn: Translations = {
   aboutDocsHubTitle: 'আইনি তথ্য, নিরাপত্তা ও সহায়তা',
   aboutDocsHubSubtitle:
     'গোপনীয়তা নীতি, ব্যবহারের শর্তাবলি, অফলাইন প্রশ্নোত্তর, নিরাপত্তা তথ্য ও চেঞ্জলগ MSI LOCK-এর ভেতরেই সংরক্ষিত আছে।',
+  settingsRoadmapHubTitle: 'রোডম্যাপ ও সিকিউরিটি প্রিভিউ',
+  settingsRoadmapHubSubtitle:
+    'শুধু প্রিভিউ গাইড ও আর্কিটেকচার প্রস্তুতি — কোনো লাইভ ক্লাউড সিঙ্ক বা বিলিং চালু নেই।',
+  settingsRoadmapCloudSyncTitle: 'Google ক্লাউড সিঙ্ক প্রস্তুতি ও প্রিভিউ',
+  settingsRoadmapCloudSyncSub:
+    'Firestore, Drive appDataFolder ও লোকাল তুলনা + ডামি AES-256-GCM সিমুলেটর',
+  settingsRoadmapPhotoKeyTitle: 'ফটো কী সেটআপ গাইড',
+  settingsRoadmapPhotoKeySub:
+    'ধাপে ধাপে বাইট-ম্যাচ নিয়ম, কম্প্রেশন সতর্কতা ও লকআউট প্রতিরোধ',
+  settingsRoadmapAutofillTitle: 'অটোফিল সেভ-প্রম্পট সম্ভাব্যতা ও প্রিভিউ',
+  settingsRoadmapAutofillSub:
+    'Android, iOS ও ওয়েব PWA সক্ষমতা অডিট + সিমুলেটেড সেভ-প্রম্পট প্রিভিউ',
+  settingsRoadmapPreviewTag: 'প্রিভিউ',
   aboutTagline: 'MSI LOCK — আপনার তথ্য, আপনার হেফাজতে সুরক্ষিত।',
   aboutByLine: 'by MSI Vertex',
   aboutNameMeaningTitle: 'MSI LOCK নামের অর্থ',

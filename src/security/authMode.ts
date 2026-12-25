@@ -39,6 +39,7 @@ export interface AuthFeatureVisibility {
   showBackupNav: boolean;
   showSyncNav: boolean;
   showBackupSyncSettings: boolean;
+  showCloudSync: boolean;
   showBackupReminderBanner: boolean;
   showResetLocalVault: boolean;
   showGoogleAccountControls: boolean;
@@ -95,11 +96,11 @@ export function getGoogleAuthStatus(): GoogleAuthStatus {
 /**
  * Single source of truth for Google-mode vs Offline-mode feature visibility.
  *
- * When `mode === 'google'`, Export / Encrypted Backup, CSV Import, Backup Restore,
- * Sharing (Local Sync), Master Password, and Recovery / Recovery Key are
- * completely hidden (not rendered, not merely disabled).
- * AI Import is available in BOTH modes, saving strictly into the active mode's
- * isolated device-local AES-256-GCM vault only after explicit confirmation.
+ * When `mode === 'google'`, local Export / Encrypted Backup, CSV Import, Backup Restore,
+ * Local Device Sync, Master Password, and Offline Recovery Key remain completely hidden.
+ * Optional zero-knowledge Google Encrypted Cloud Sync (`showCloudSync`) is available
+ * strictly in Google mode (opt-in, OFF by default) under Settings -> Backup & Sync.
+ * Offline mode stays strictly local-only (`showCloudSync: false`).
  */
 export function getAuthFeatureVisibility(mode: AuthMode): AuthFeatureVisibility {
   if (mode === 'google') {
@@ -113,7 +114,8 @@ export function getAuthFeatureVisibility(mode: AuthMode): AuthFeatureVisibility 
       showRecovery: false,
       showBackupNav: false,
       showSyncNav: false,
-      showBackupSyncSettings: false,
+      showBackupSyncSettings: true,
+      showCloudSync: true,
       showBackupReminderBanner: false,
       showResetLocalVault: false,
       showGoogleAccountControls: true,
@@ -131,6 +133,7 @@ export function getAuthFeatureVisibility(mode: AuthMode): AuthFeatureVisibility 
     showBackupNav: true,
     showSyncNav: true,
     showBackupSyncSettings: true,
+    showCloudSync: false,
     showBackupReminderBanner: true,
     showResetLocalVault: true,
     showGoogleAccountControls: false,

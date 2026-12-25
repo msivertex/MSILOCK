@@ -13,6 +13,7 @@ import { BackupRecoveryView } from '../src/components/BackupRecoveryView';
 import { BulkUndoBanner } from '../src/components/BulkUndoBanner';
 import { BulkUndoModal } from '../src/components/BulkUndoModal';
 import { CategoriesView } from '../src/components/CategoriesView';
+import { CloudSyncPanel } from '../src/components/CloudSyncPanel';
 import { CustomCategoryModal } from '../src/components/CustomCategoryModal';
 import { EntryModal } from '../src/components/EntryModal';
 import { FirstRunOnboardingCard } from '../src/components/FirstRunOnboardingCard';
@@ -23,6 +24,7 @@ import { NotesWorkspace } from '../src/components/NotesWorkspace';
 import { PasswordGeneratorPanel } from '../src/components/PasswordGeneratorPanel';
 import { PasswordHealthPanel } from '../src/components/PasswordHealthPanel';
 import { QrCodeDisplay, QrScannerModal } from '../src/components/QrSyncWidgets';
+import { RoadmapPreviewModal } from '../src/components/RoadmapPreviewModal';
 import { SecurityChecklistCard } from '../src/components/SecurityChecklistCard';
 import { SelectorSheetDialog } from '../src/components/SelectorSheetDialog';
 import {
@@ -50,6 +52,45 @@ import {
   OWNER_ORGANIZATION,
   SUPPORT_EMAIL,
 } from '../src/data/appInfo';
+import {
+  ROADMAP_PREVIEW_TABS,
+  getRoadmapPreviewContent,
+} from '../src/data/roadmapPreviews';
+import {
+  DUMMY_AUTOFILL_PRESET,
+  detectWebAutofillCapabilities,
+  evaluateSimulatedSavePrompt,
+} from '../src/security/autofillFeasibility';
+import {
+  DUMMY_LOCAL_SYNC_VAULT,
+  DUMMY_REMOTE_SYNC_VAULT,
+  DUMMY_SYNC_PASSPHRASE,
+  decryptDummySyncEnvelope,
+  encryptDummySyncEnvelope,
+  resolveDummySyncConflict,
+  verifyZeroPlaintextLeakage,
+} from '../src/security/cloudSyncPreview';
+import { getCloudSyncCopy } from '../src/data/cloudSyncCopy';
+import {
+  CLOUD_SYNC_ALLOWED_FIRESTORE_KEYS,
+  CLOUD_SYNC_PBKDF2_ITERATIONS,
+  MAX_CLOUD_SYNC_CIPHERTEXT_CHARS,
+  MAX_CLOUD_SYNC_ENVELOPE_BYTES,
+  createInitialCloudSyncEnvelope,
+  unlockCloudSyncEnvelope,
+  validateCloudSyncEnvelopeShape,
+} from '../src/security/cloudSyncCrypto';
+import {
+  DEFAULT_CLOUD_SYNC_LOCAL_PREFS,
+  changeCloudSyncPassphraseRemote,
+  createMockCloudSyncStore,
+  getCloudSyncFirestorePath,
+  resolveCloudSyncConflict,
+  rotateCloudSyncRecoveryKeyRemote,
+  setupInitialCloudSync,
+  syncLocalVaultToCloud,
+  unlockAndInspectCloudSync,
+} from '../src/security/cloudSyncService';
 import { formatNumberForLanguage, getTranslations } from '../src/i18n/translations';
 import {
   adaptCandidateForCategorySwitch,
@@ -5524,7 +5565,8 @@ async function run() {
       googleVis.showRecovery !== false ||
       googleVis.showBackupNav !== false ||
       googleVis.showSyncNav !== false ||
-      googleVis.showBackupSyncSettings !== false ||
+      googleVis.showBackupSyncSettings !== true ||
+      googleVis.showCloudSync !== true ||
       googleVis.showBackupReminderBanner !== false ||
       googleVis.showResetLocalVault !== false ||
       googleVis.showGoogleAccountControls !== true
@@ -5541,6 +5583,7 @@ async function run() {
       offlineVis.showBackupNav !== true ||
       offlineVis.showSyncNav !== true ||
       offlineVis.showBackupSyncSettings !== true ||
+      offlineVis.showCloudSync !== false ||
       offlineVis.showBackupReminderBanner !== true ||
       offlineVis.showResetLocalVault !== true ||
       offlineVis.showGoogleAccountControls !== false
@@ -5563,7 +5606,7 @@ async function run() {
       throw new Error('Nav section visibility guard failed for Google vs Offline');
     }
     if (
-      canAccessSettingsCategoryInAuthMode('backup-sync', 'google') ||
+      !canAccessSettingsCategoryInAuthMode('backup-sync', 'google') ||
       !canAccessSettingsCategoryInAuthMode('ai-import', 'google') ||
       !canAccessSettingsCategoryInAuthMode('ai-import', 'offline') ||
       !canAccessSettingsCategoryInAuthMode('security', 'google') ||
@@ -6006,7 +6049,8 @@ async function run() {
         )
       );
       if (
-        googleSettingsListHtml.includes('data-settings-category-card="backup-sync"') ||
+        !googleSettingsListHtml.includes('data-settings-category-card="backup-sync"') ||
+        !googleSettingsListHtml.includes(t.settingsCatCloudSyncTitle) ||
         googleSettingsListHtml.includes(t.settingsCatBackupSyncTitle) ||
         !googleSettingsListHtml.includes('data-settings-category-card="ai-import"') ||
         !googleSettingsListHtml.includes(t.settingsCatAiImportTitle) ||
@@ -6015,7 +6059,7 @@ async function run() {
         googleSettingsListHtml.includes('Master Password') ||
         googleSettingsListHtml.includes('মাস্টার পাসওয়ার্ড')
       ) {
-        throw new Error(`[${lang}] SettingsView list leaked Backup & Sync/Master Password or missed dedicated AI Import card in Google mode`);
+        throw new Error(`[${lang}] SettingsView list failed Cloud Sync card check or leaked Master Password / offline Backup title in Google mode`);
       }
 
       const googleSettingsAiImportHtml = unescapeHtml(
@@ -8293,6 +8337,804 @@ async function run() {
   } catch (err) {
     record(
       'Batch 18: Category-Specific Fields Single Source of Truth (Review + Entry + Switching + Conflicts + Save Payloads)',
+      false,
+      String(err)
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Batch 19: Cloud Sync Decision Prep + Encrypted Dummy Preview,
+  //           Photo Key Setup Guide, and Autofill Feasibility & Simulated Preview
+  // ---------------------------------------------------------------------------
+  try {
+    // 1) Real client-side WebCrypto AES-256-GCM round-trip on dummy sync vault (zero network, zero plaintext leakage)
+    const firestoreEnv = await encryptDummySyncEnvelope(
+      DUMMY_LOCAL_SYNC_VAULT,
+      DUMMY_SYNC_PASSPHRASE,
+      'firebase-firestore'
+    );
+    const driveEnv = await encryptDummySyncEnvelope(
+      DUMMY_LOCAL_SYNC_VAULT,
+      DUMMY_SYNC_PASSPHRASE,
+      'google-drive-appdata'
+    );
+
+    if (
+      firestoreEnv.format !== 'msi-lock-cloud-preview-v1' ||
+      firestoreEnv.previewOnly !== true ||
+      firestoreEnv.networkSent !== false ||
+      firestoreEnv.cipher.algorithm !== 'AES-GCM' ||
+      firestoreEnv.cipher.keyLength !== 256 ||
+      driveEnv.providerPreview !== 'google-drive-appdata' ||
+      firestoreEnv.ivBase64 === driveEnv.ivBase64 ||
+      firestoreEnv.ciphertextBase64 === driveEnv.ciphertextBase64 ||
+      !verifyZeroPlaintextLeakage(firestoreEnv, DUMMY_LOCAL_SYNC_VAULT) ||
+      !verifyZeroPlaintextLeakage(driveEnv, DUMMY_LOCAL_SYNC_VAULT)
+    ) {
+      throw new Error('Dummy encrypted cloud sync envelope invariant or zero-plaintext verification failed');
+    }
+
+    const decryptedOk = await decryptDummySyncEnvelope(firestoreEnv, DUMMY_SYNC_PASSPHRASE);
+    const decryptedWrongPass = await decryptDummySyncEnvelope(firestoreEnv, 'Wrong-Dummy-Pass!000');
+    if (
+      !decryptedOk.ok ||
+      decryptedOk.snapshot.revision !== DUMMY_LOCAL_SYNC_VAULT.revision ||
+      decryptedOk.snapshot.entries.length !== DUMMY_LOCAL_SYNC_VAULT.entries.length ||
+      decryptedOk.snapshot.entries[0].identifier !== 'dummy.user@example.com' ||
+      decryptedWrongPass.ok
+    ) {
+      throw new Error('Dummy encrypted cloud sync decrypt or wrong-passphrase rejection failed');
+    }
+
+    // Conflict resolution strategies (keep_local, keep_remote, merge_both)
+    const keptLocal = resolveDummySyncConflict(DUMMY_LOCAL_SYNC_VAULT, DUMMY_REMOTE_SYNC_VAULT, 'keep_local');
+    const keptRemote = resolveDummySyncConflict(DUMMY_LOCAL_SYNC_VAULT, DUMMY_REMOTE_SYNC_VAULT, 'keep_remote');
+    const mergedBoth = resolveDummySyncConflict(DUMMY_LOCAL_SYNC_VAULT, DUMMY_REMOTE_SYNC_VAULT, 'merge_both');
+    if (
+      keptLocal.revision !== 6 ||
+      keptLocal.entries.length !== 2 ||
+      keptRemote.entries.length !== 2 ||
+      mergedBoth.entries.length !== 3 ||
+      !mergedBoth.entries.some((e) => e.id === 'dummy-bank-1') ||
+      !mergedBoth.entries.some((e) => e.id === 'dummy-social-1') ||
+      mergedBoth.entries.find((e) => e.id === 'dummy-email-1')?.secret !== 'DummyMail!99z#Remote'
+    ) {
+      throw new Error('Dummy cloud sync conflict resolution failed');
+    }
+
+    // 2) Autofill capability probe safety & simulated save-prompt transitions
+    const caps = detectWebAutofillCapabilities();
+    if (caps.canActAsSystemAutofillProvider !== false) {
+      throw new Error('Web/PWA must never claim canActAsSystemAutofillProvider=true');
+    }
+    const saveFirst = evaluateSimulatedSavePrompt(DUMMY_AUTOFILL_PRESET, []);
+    const saveDup = evaluateSimulatedSavePrompt(DUMMY_AUTOFILL_PRESET, [DUMMY_AUTOFILL_PRESET]);
+    const saveUpdated = evaluateSimulatedSavePrompt(
+      { ...DUMMY_AUTOFILL_PRESET, password: 'DummyAuto!NewPass9' },
+      [DUMMY_AUTOFILL_PRESET]
+    );
+    if (saveFirst !== 'prompt_save' || saveDup !== 'already_saved' || saveUpdated !== 'prompt_update') {
+      throw new Error(`Simulated autofill save-prompt transition mismatch: ${saveFirst}/${saveDup}/${saveUpdated}`);
+    }
+
+    // 3) RoadmapPreviewModal SSR in EN & BN across all 3 tabs (Cloud Sync, Photo Key, Autofill)
+    for (const lang of ['en', 'bn'] as const) {
+      const bundle = getRoadmapPreviewContent(lang);
+      if (
+        bundle.cloudSync.options.length !== 3 ||
+        bundle.cloudSync.decisionQuestions.length < 5 ||
+        bundle.photoKey.steps.length !== 5 ||
+        bundle.autofill.platforms.length !== 3
+      ) {
+        throw new Error(`[${lang}] Roadmap preview data bundle structure mismatch`);
+      }
+
+      for (const tabId of ROADMAP_PREVIEW_TABS) {
+        const html = unescapeHtml(
+          renderToStaticMarkup(
+            React.createElement(RoadmapPreviewModal, {
+              open: true,
+              initialTab: tabId,
+              language: lang,
+              onClose: noop,
+            })
+          )
+        );
+        if (
+          !html.includes('role="dialog"') ||
+          !html.includes('aria-modal="true"') ||
+          !html.includes('data-modal-shell="true"') ||
+          !html.includes('data-modal-grab-handle="true"') ||
+          !html.includes(`data-roadmap-panel="${tabId}"`) ||
+          /\bAI Import\b/i.test(html)
+        ) {
+          throw new Error(`[${lang}] RoadmapPreviewModal (${tabId}) failed a11y shell or naming check`);
+        }
+
+        if (tabId === 'cloud-sync') {
+          if (
+            !html.includes('data-cloud-sync-simulator="true"') ||
+            !html.includes('data-cloud-option="firebase-firestore"') ||
+            !html.includes('data-cloud-option="google-drive-appdata"') ||
+            !html.includes('data-cloud-option="local-only"') ||
+            !html.includes('data-cloud-sync-recommendation="true"') ||
+            !html.includes('data-cloud-sync-questions="true"') ||
+            !html.includes('AES-256-GCM')
+          ) {
+            throw new Error(`[${lang}] Cloud Sync tab missing options, simulator, recommendation, or questions`);
+          }
+        }
+
+        if (tabId === 'photo-key') {
+          if (
+            !html.includes('data-photo-key-visual="true"') ||
+            !html.includes('data-photo-key-steps="true"') ||
+            !html.includes('data-photo-key-lockout="true"') ||
+            !html.includes('SHA-256') ||
+            !html.includes('WhatsApp') ||
+            !html.includes('iCloud') ||
+            !html.includes('Google Photos')
+          ) {
+            throw new Error(`[${lang}] Photo Key tab missing visual, steps, compression warnings, or lockout rule`);
+          }
+        }
+
+        if (tabId === 'autofill') {
+          if (
+            !html.includes('data-autofill-capabilities="true"') ||
+            !html.includes('data-autofill-platform="android"') ||
+            !html.includes('data-autofill-platform="ios"') ||
+            !html.includes('data-autofill-platform="web"') ||
+            !html.includes('data-autofill-simulator="true"') ||
+            !html.includes('AutofillService') ||
+            !html.includes('assetlinks.json') ||
+            !html.includes('ASCredentialProviderViewController') ||
+            !html.includes('apple-app-site-association') ||
+            !html.includes('PasswordCredential') ||
+            !html.includes('autoComplete="username"') && !html.includes('autocomplete="username"') ||
+            !html.includes('autoComplete="current-password"') && !html.includes('autocomplete="current-password"')
+          ) {
+            throw new Error(`[${lang}] Autofill tab missing platform matrix, native mechanisms, or simulated login form`);
+          }
+        }
+      }
+    }
+
+    // 4) SettingsView exposes Roadmap Hub in BOTH Offline & Google Security views + Backup & Sync shortcut,
+    //    preserving SETTINGS_CATEGORY_IDS.length === 6 and zero Google-mode forbidden wording leaks
+    if (SETTINGS_CATEGORY_IDS.length !== 6) {
+      throw new Error(`Expected SETTINGS_CATEGORY_IDS.length === 6, got ${SETTINGS_CATEGORY_IDS.length}`);
+    }
+    const b19HealthSummary = analyzeVaultPasswordHealth(vault.notes);
+    const b19Checklist = deriveSecurityChecklist({
+      metadata,
+      healthSummary: b19HealthSummary,
+      entryCount: vault.notes.length,
+      totpCount: vault.totpAccounts.length,
+      storagePersisted: true,
+      canRequestPersist: true,
+      biometricSupported: true,
+      nowMs: NOW,
+    });
+    const baseSettingsProps = {
+      theme: 'light' as const,
+      onSetTheme: noop,
+      metadata,
+      vault,
+      healthSummary: b19HealthSummary,
+      securityChecklist: b19Checklist,
+      onChecklistAction: noop,
+      onOpenOnboarding: noop,
+      isOnline: true,
+      onUpdatePreferences: noopAsync,
+      onEnableBiometric: async () => ({ ok: true }),
+      onDisableBiometric: noopAsync,
+      onChangeMasterPassword: async () => ({ ok: true }),
+      onReviewHealthIssues: noop,
+      onOpenTrash: noop,
+      onOpenBackup: noop,
+      onOpenSync: noop,
+      onResetVault: noopAsync,
+    };
+
+    for (const [lang, tr] of [
+      ['en', en],
+      ['bn', bn],
+    ] as const) {
+      const offlineSecHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            ...baseSettingsProps,
+            t: tr,
+            language: lang,
+            activeCategory: 'security',
+            authMode: 'offline',
+          })
+        )
+      );
+      const googleSecHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            ...baseSettingsProps,
+            t: tr,
+            language: lang,
+            activeCategory: 'security',
+            authMode: 'google',
+            googleProfile: {
+              uid: 'dummy-uid-roadmap',
+              email: 'dummy.google@example.com',
+              displayName: 'Dummy User',
+              photoURL: null,
+              provider: 'google',
+              signedInAt: NOW,
+            },
+          })
+        )
+      );
+      const offlineBackupHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(SettingsView, {
+            ...baseSettingsProps,
+            t: tr,
+            language: lang,
+            activeCategory: 'backup-sync',
+            authMode: 'offline',
+          })
+        )
+      );
+
+      for (const html of [offlineSecHtml, googleSecHtml]) {
+        if (
+          !html.includes('data-settings-roadmap-hub="true"') ||
+          !html.includes('data-roadmap-row="cloud-sync"') ||
+          !html.includes('data-roadmap-row="photo-key"') ||
+          !html.includes('data-roadmap-row="autofill"')
+        ) {
+          throw new Error(`[${lang}] SettingsView Security detail missing Roadmap & Security Previews hub rows`);
+        }
+      }
+      if (!offlineBackupHtml.includes('data-backup-cloud-sync-prep="true"')) {
+        throw new Error(`[${lang}] SettingsView Backup & Sync missing Cloud Sync Decision Prep shortcut`);
+      }
+    }
+
+    // 5) Zero network calls or console.* inside new preview modules
+    for (const relPath of [
+      'src/security/cloudSyncPreview.ts',
+      'src/security/autofillFeasibility.ts',
+      'src/data/roadmapPreviews.ts',
+      'src/components/RoadmapPreviewModal.tsx',
+    ]) {
+      const src = readFileSync(resolve(process.cwd(), relPath), 'utf8');
+      if (/\bconsole\.(log|debug|info|warn|error)\s*\(/.test(src)) {
+        throw new Error(`Forbidden console.* call detected in ${relPath}`);
+      }
+      if (/\bfetch\s*\(|firebase\/firestore|googleapis\.com/.test(src)) {
+        throw new Error(`Forbidden live cloud/network call detected in preview-only module ${relPath}`);
+      }
+    }
+
+    record(
+      'Batch 19: Cloud Sync Decision Prep + AES-256-GCM Preview, Photo Key Guide & Autofill Feasibility Audit',
+      true,
+      'Verified real WebCrypto AES-256-GCM dummy sync encrypt/decrypt/zero-plaintext/conflict simulation (0 network calls), 3-option Google comparison + recommendation + 5 decision questions, Photo Key exact-byte visual/steps/compression warnings/lockout rule, Android/iOS/Web autofill feasibility matrix + honest PWA disclaimer + simulated save-prompt preview, EN/BN SSR & Offline/Google Settings hub wiring'
+    );
+  } catch (err) {
+    record(
+      'Batch 19: Cloud Sync Decision Prep + AES-256-GCM Preview, Photo Key Guide & Autofill Feasibility Audit',
+      false,
+      String(err)
+    );
+  }
+
+  // =========================================================================
+  // BATCH 20: PRODUCTION OPT-IN GOOGLE ENCRYPTED CLOUD SYNC (DUMMY STORE ONLY)
+  // =========================================================================
+  try {
+    // 1) Opt-in OFF by default + exact Firestore path format
+    if (DEFAULT_CLOUD_SYNC_LOCAL_PREFS.enabled !== false) {
+      throw new Error('Cloud Sync MUST be strictly OFF by default');
+    }
+    const dummyUid = 'dummy-sync-user-preview-001';
+    if (getCloudSyncFirestorePath(dummyUid) !== `users/${dummyUid}/sync/vault`) {
+      throw new Error('Unexpected Cloud Sync Firestore path');
+    }
+
+    const dummyPassphrase = 'DummySyncPassphrase#2026!';
+    const dummyNewPassphrase = 'RotatedDummySyncPass#2027!';
+    const dummyRecoveryKey = generateRecoveryKey();
+    const dummyNewRecoveryKey = generateRecoveryKey();
+    const dummySecretMarker = 'DUMMY-SECRET-MARKER-998877';
+
+    const dummyVaultA: VaultPayload = {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      vaultId: 'dummy-vault-sync-a',
+      createdAt: NOW - 10_000,
+      updatedAt: NOW - 5_000,
+      deviceName: 'Dummy Device A',
+      notes: [
+        {
+          id: 'dummy-entry-1',
+          categoryId: 'email',
+          title: 'Dummy Work Mail',
+          content: 'Dummy note content never sent plaintext',
+          isFavorite: false,
+          fields: {
+            email: 'dummy.alice@example.invalid',
+            password: dummySecretMarker,
+          },
+          tags: ['dummy'],
+          createdAt: NOW - 10_000,
+          updatedAt: NOW - 5_000,
+          revision: 1,
+        },
+      ],
+      totpAccounts: [],
+      trash: [],
+      syncHistory: [],
+      conflicts: [],
+      customCategories: [],
+    };
+
+    const mockStore = createMockCloudSyncStore();
+
+    // 2) Initial E2EE setup with real PBKDF2-SHA256 (310,000) + AES-256-GCM dual-wrap
+    const setupRes = await setupInitialCloudSync({
+      uid: dummyUid,
+      vault: dummyVaultA,
+      syncPassphrase: dummyPassphrase,
+      recoveryKey: dummyRecoveryKey,
+      store: mockStore,
+    });
+    if (!setupRes.ok) {
+      throw new Error(`setupInitialCloudSync failed: ${setupRes.code}`);
+    }
+    const initialEnvelope = setupRes.envelope;
+    const shapeCheck = validateCloudSyncEnvelopeShape(initialEnvelope, dummyUid);
+    if (!shapeCheck.valid) {
+      throw new Error(`Envelope failed shape validation: ${shapeCheck.reason}`);
+    }
+    if (initialEnvelope.kdfIterations !== CLOUD_SYNC_PBKDF2_ITERATIONS || initialEnvelope.revision !== 1) {
+      throw new Error('Initial envelope missing 310,000 PBKDF2 iterations or revision 1');
+    }
+
+    // Verify ZERO plaintext leakage in serialized envelope
+    const serializedEnvelope = JSON.stringify(initialEnvelope);
+    for (const forbidden of [
+      dummySecretMarker,
+      'Dummy Work Mail',
+      'dummy.alice@example.invalid',
+      dummyPassphrase,
+      dummyRecoveryKey,
+    ]) {
+      if (serializedEnvelope.includes(forbidden)) {
+        throw new Error(`Plaintext or secret leaked into Cloud Sync envelope: ${forbidden}`);
+      }
+    }
+
+    // Verify allowed Firestore keys count & contract
+    if (CLOUD_SYNC_ALLOWED_FIRESTORE_KEYS.length !== 21) {
+      throw new Error(`Expected 21 exact Firestore envelope fields, got ${CLOUD_SYNC_ALLOWED_FIRESTORE_KEYS.length}`);
+    }
+
+    // 3) Unlock via Sync Passphrase AND via 24-Char Recovery Key; wrong secrets fail cleanly; cross-UID AAD rejected
+    const passUnlock = await unlockCloudSyncEnvelope({
+      uid: dummyUid,
+      envelope: initialEnvelope,
+      secret: dummyPassphrase,
+      method: 'passphrase',
+    });
+    if (passUnlock.vault.notes[0]?.fields.password !== dummySecretMarker) {
+      throw new Error('Passphrase unlock decrypted wrong payload');
+    }
+    const recUnlock = await unlockCloudSyncEnvelope({
+      uid: dummyUid,
+      envelope: initialEnvelope,
+      secret: dummyRecoveryKey,
+      method: 'recovery',
+    });
+    if (recUnlock.vault.notes[0]?.fields.password !== dummySecretMarker) {
+      throw new Error('Recovery Key unlock decrypted wrong payload');
+    }
+
+    let wrongPassRejected = false;
+    try {
+      await unlockCloudSyncEnvelope({
+        uid: dummyUid,
+        envelope: initialEnvelope,
+        secret: 'WrongDummyPassphrase#0000',
+        method: 'passphrase',
+      });
+    } catch {
+      wrongPassRejected = true;
+    }
+    let wrongRecRejected = false;
+    try {
+      await unlockCloudSyncEnvelope({
+        uid: dummyUid,
+        envelope: initialEnvelope,
+        secret: generateRecoveryKey(),
+        method: 'recovery',
+      });
+    } catch {
+      wrongRecRejected = true;
+    }
+    let crossUidRejected = false;
+    try {
+      await unlockCloudSyncEnvelope({
+        uid: 'other-attacker-uid',
+        envelope: initialEnvelope,
+        secret: dummyPassphrase,
+        method: 'passphrase',
+      });
+    } catch {
+      crossUidRejected = true;
+    }
+    if (!wrongPassRejected || !wrongRecRejected || !crossUidRejected) {
+      throw new Error('Expected wrong passphrase, wrong recovery key, and cross-UID AAD unlock attempts to fail');
+    }
+
+    // 4) Change Sync Passphrase (re-wrap ONLY — payload ciphertext & IV unchanged, rev increments)
+    const rewrapPassRes = await changeCloudSyncPassphraseRemote({
+      uid: dummyUid,
+      currentSecret: dummyPassphrase,
+      currentMethod: 'passphrase',
+      newPassphrase: dummyNewPassphrase,
+      store: mockStore,
+    });
+    if (!rewrapPassRes.ok) {
+      throw new Error(`changeCloudSyncPassphraseRemote failed: ${rewrapPassRes.code}`);
+    }
+    if (
+      rewrapPassRes.envelope.revision !== 2 ||
+      rewrapPassRes.envelope.payloadCiphertextBase64 !== initialEnvelope.payloadCiphertextBase64 ||
+      rewrapPassRes.envelope.payloadIvBase64 !== initialEnvelope.payloadIvBase64
+    ) {
+      throw new Error('Passphrase change must be re-wrap only without altering ciphertext/IV');
+    }
+    const newPassCheck = await unlockCloudSyncEnvelope({
+      uid: dummyUid,
+      envelope: rewrapPassRes.envelope,
+      secret: dummyNewPassphrase,
+      method: 'passphrase',
+    });
+    if (newPassCheck.vault.notes[0]?.fields.password !== dummySecretMarker) {
+      throw new Error('New passphrase failed to unlock after re-wrap');
+    }
+
+    // 5) Rotate 24-Char Recovery Key (re-wrap ONLY — old key invalidated, new key & passphrase work)
+    const rotateRecRes = await rotateCloudSyncRecoveryKeyRemote({
+      uid: dummyUid,
+      currentSecret: dummyNewPassphrase,
+      currentMethod: 'passphrase',
+      newRecoveryKey: dummyNewRecoveryKey,
+      store: mockStore,
+    });
+    if (!rotateRecRes.ok || rotateRecRes.envelope.revision !== 3) {
+      throw new Error('rotateCloudSyncRecoveryKeyRemote failed');
+    }
+    let oldRecFailed = false;
+    try {
+      await unlockCloudSyncEnvelope({
+        uid: dummyUid,
+        envelope: rotateRecRes.envelope,
+        secret: dummyRecoveryKey,
+        method: 'recovery',
+      });
+    } catch {
+      oldRecFailed = true;
+    }
+    const newRecCheck = await unlockCloudSyncEnvelope({
+      uid: dummyUid,
+      envelope: rotateRecRes.envelope,
+      secret: dummyNewRecoveryKey,
+      method: 'recovery',
+    });
+    if (!oldRecFailed || newRecCheck.vault.notes[0]?.fields.password !== dummySecretMarker) {
+      throw new Error('Recovery key rotation failed to invalidate old key or enable new key');
+    }
+
+    // 6) Content-hash no-op skip (saves free-tier writes) + Conflict detection & resolution (never silent overwrite!)
+    const writesBeforeNoOp = mockStore.getWriteCount();
+    const noOpRes = await syncLocalVaultToCloud({
+      uid: dummyUid,
+      vault: dummyVaultA,
+      session: newRecCheck.session,
+      expectedRevision: 3,
+      lastSyncedHash: setupRes.contentHash,
+      store: mockStore,
+    });
+    if (!noOpRes.ok || !noOpRes.skippedNoOp || mockStore.getWriteCount() !== writesBeforeNoOp) {
+      throw new Error('Unchanged vault sync must skip write (free-tier safeguard)');
+    }
+
+    // Simulate Device B advancing cloud to rev 4 with an edited entry + a new remote-only entry
+    const dummyVaultRemote: VaultPayload = {
+      ...dummyVaultA,
+      updatedAt: NOW - 1_000,
+      notes: [
+        {
+          ...dummyVaultA.notes[0],
+          title: 'Dummy Work Mail (Remote Edit)',
+          updatedAt: NOW - 1_000,
+          revision: 2,
+        },
+        {
+          id: 'dummy-entry-remote-2',
+          categoryId: 'note',
+          title: 'Remote Only Dummy Note',
+          content: 'Created on Device B',
+          isFavorite: false,
+          fields: {},
+          tags: [],
+          createdAt: NOW - 1_000,
+          updatedAt: NOW - 1_000,
+          revision: 1,
+        },
+      ],
+    };
+    const pushB = await syncLocalVaultToCloud({
+      uid: dummyUid,
+      vault: dummyVaultRemote,
+      session: newRecCheck.session,
+      expectedRevision: 3,
+      lastSyncedHash: null,
+      store: mockStore,
+    });
+    if (!pushB.ok || pushB.revision !== 4) {
+      throw new Error('Device B push should advance cloud revision to 4');
+    }
+
+    // Device A makes a diverging offline edit while still expecting rev 3 -> MUST return revision_conflict
+    const dummyVaultLocalEdit: VaultPayload = {
+      ...dummyVaultA,
+      updatedAt: NOW,
+      notes: [
+        {
+          ...dummyVaultA.notes[0],
+          title: 'Dummy Work Mail (Local Edit)',
+          updatedAt: NOW,
+          revision: 2,
+        },
+        {
+          id: 'dummy-entry-local-3',
+          categoryId: 'note',
+          title: 'Local Only Dummy Note',
+          content: 'Created on Device A',
+          isFavorite: false,
+          fields: {},
+          tags: [],
+          createdAt: NOW,
+          updatedAt: NOW,
+          revision: 1,
+        },
+      ],
+    };
+    const conflictPush = await syncLocalVaultToCloud({
+      uid: dummyUid,
+      vault: dummyVaultLocalEdit,
+      session: newRecCheck.session,
+      expectedRevision: 3,
+      lastSyncedHash: null,
+      store: mockStore,
+    });
+    if (conflictPush.ok || conflictPush.code !== 'revision_conflict') {
+      throw new Error('Diverging edit must return revision_conflict and never silently overwrite');
+    }
+
+    // Test all 3 explicit conflict strategies: keep_remote, keep_local, merge_both
+    const keepRemoteRes = await resolveCloudSyncConflict({
+      uid: dummyUid,
+      conflict: conflictPush.conflict,
+      strategy: 'keep_remote',
+      session: newRecCheck.session,
+      store: mockStore,
+    });
+    if (!keepRemoteRes.ok || keepRemoteRes.resolvedVault.notes.length !== 2) {
+      throw new Error('keep_remote conflict resolution failed');
+    }
+    const mergeRes = await resolveCloudSyncConflict({
+      uid: dummyUid,
+      conflict: conflictPush.conflict,
+      strategy: 'merge_both',
+      session: newRecCheck.session,
+      store: mockStore,
+    });
+    if (
+      !mergeRes.ok ||
+      mergeRes.revision !== 5 ||
+      mergeRes.resolvedVault.notes.length !== 4 ||
+      !mergeRes.resolvedVault.notes.some((n) => n.title.includes('(Cloud Copy)'))
+    ) {
+      throw new Error('merge_both conflict resolution must preserve unique items + labeled (Cloud Copy)');
+    }
+
+    // New-device restore when local vault is empty
+    const emptyLocalVault: VaultPayload = {
+      ...dummyVaultA,
+      notes: [],
+      totpAccounts: [],
+      customCategories: [],
+    };
+    const restoreRes = await unlockAndInspectCloudSync({
+      uid: dummyUid,
+      localVault: emptyLocalVault,
+      secret: dummyNewRecoveryKey,
+      method: 'recovery',
+      store: mockStore,
+    });
+    if (!restoreRes.ok || restoreRes.status !== 'restored_remote' || restoreRes.remoteVault.notes.length !== 4) {
+      throw new Error('New-device recovery restore failed');
+    }
+
+    // 7) Hard size cap enforcement (> MAX_CLOUD_SYNC_CIPHERTEXT_CHARS rejected client-side before any write)
+    const oversizedVault: VaultPayload = {
+      ...dummyVaultA,
+      notes: [
+        {
+          ...dummyVaultA.notes[0],
+          content: 'X'.repeat(MAX_CLOUD_SYNC_ENVELOPE_BYTES + 20_000),
+        },
+      ],
+    };
+    let oversizedRejected = false;
+    try {
+      await createInitialCloudSyncEnvelope({
+        uid: dummyUid,
+        vault: oversizedVault,
+        syncPassphrase: dummyPassphrase,
+        recoveryKey: dummyRecoveryKey,
+        kdfIterations: 1_000, // fast local check for size-cap path
+      });
+    } catch (e) {
+      oversizedRejected = String(e).toLowerCase().includes('size limit');
+    }
+    if (!oversizedRejected) {
+      throw new Error('Oversized vault must be rejected client-side before upload');
+    }
+
+    // 8) Offline & Spark quota-exceeded graceful handling
+    mockStore.setSimulatedError('offline');
+    const offlineRead = await mockStore.getEnvelope(dummyUid);
+    mockStore.setSimulatedError('quota_exceeded');
+    const quotaRead = await mockStore.getEnvelope(dummyUid);
+    mockStore.setSimulatedError(null);
+    if (offlineRead.ok || offlineRead.code !== 'offline' || quotaRead.ok || quotaRead.code !== 'quota_exceeded') {
+      throw new Error('Mock store offline / quota_exceeded error classification failed');
+    }
+
+    // 9) Delete cloud copy removes doc while local vault stays intact
+    const delRes = await mockStore.deleteEnvelope(dummyUid);
+    const afterDel = await mockStore.getEnvelope(dummyUid);
+    if (!delRes.ok || !afterDel.ok || afterDel.exists !== false || dummyVaultA.notes.length !== 1) {
+      throw new Error('Delete cloud copy failed or mutated local vault');
+    }
+
+    // 10) Hardened firestore.rules static contract check
+    const rulesSrc = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    for (const token of [
+      'match /sync/{syncDocId}',
+      "syncDocId == 'vault'",
+      'allow list: if false;',
+      'isVerifiedUser()',
+      'isValidCloudSyncEnvelope',
+      'existing().revision + 1',
+      String(MAX_CLOUD_SYNC_CIPHERTEXT_CHARS),
+      String(MAX_CLOUD_SYNC_ENVELOPE_BYTES),
+      String(CLOUD_SYNC_PBKDF2_ITERATIONS),
+    ]) {
+      if (!rulesSrc.includes(token)) {
+        throw new Error(`firestore.rules missing hardened Cloud Sync rule token: ${token}`);
+      }
+    }
+
+    // 11) EN & BN SSR of CloudSyncPanel (Offline explanation, Google OFF, Google Active, Conflict) + zero billing/AI Import/console.*
+    for (const lang of ['en', 'bn'] as const) {
+      const copy = getCloudSyncCopy(lang);
+      const offlineHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(CloudSyncPanel, {
+            authMode: 'offline',
+            language: lang,
+            googleProfile: null,
+            isOnline: true,
+            syncPrefs: DEFAULT_CLOUD_SYNC_LOCAL_PREFS,
+            isSessionUnlocked: false,
+            remoteExists: null,
+            busy: false,
+            errorCode: null,
+            statusNotice: null,
+            conflictState: null,
+            onCheckRemote: async () => {},
+            onSetupSync: async () => ({ ok: true }),
+            onUnlockOrRestore: async () => ({ ok: true }),
+            onSyncNow: async () => {},
+            onDisableSync: noop,
+            onLockSession: noop,
+            onResolveConflict: async () => {},
+            onChangePassphrase: async () => ({ ok: true }),
+            onRotateRecoveryKey: async () => ({ ok: true }),
+            onDeleteCloudCopy: async () => ({ ok: true }),
+            onClearFeedback: noop,
+          })
+        )
+      );
+      const googleOffHtml = unescapeHtml(
+        renderToStaticMarkup(
+          React.createElement(CloudSyncPanel, {
+            authMode: 'google',
+            language: lang,
+            googleProfile: {
+              uid: dummyUid,
+              displayName: 'Dummy Preview',
+              email: 'dummy@example.invalid',
+              provider: 'google',
+              signedInAt: NOW,
+            },
+            isOnline: true,
+            syncPrefs: DEFAULT_CLOUD_SYNC_LOCAL_PREFS,
+            isSessionUnlocked: false,
+            remoteExists: false,
+            busy: false,
+            errorCode: 'quota_exceeded',
+            statusNotice: null,
+            conflictState: conflictPush.conflict,
+            onCheckRemote: async () => {},
+            onSetupSync: async () => ({ ok: true }),
+            onUnlockOrRestore: async () => ({ ok: true }),
+            onSyncNow: async () => {},
+            onDisableSync: noop,
+            onLockSession: noop,
+            onResolveConflict: async () => {},
+            onChangePassphrase: async () => ({ ok: true }),
+            onRotateRecoveryKey: async () => ({ ok: true }),
+            onDeleteCloudCopy: async () => ({ ok: true }),
+            onClearFeedback: noop,
+          })
+        )
+      );
+
+      if (
+        !offlineHtml.includes('data-cloud-sync-mode="offline"') ||
+        !offlineHtml.includes(copy.offlineTitle) ||
+        !googleOffHtml.includes('data-cloud-sync-mode="google"') ||
+        !googleOffHtml.includes('data-cloud-sync-toggle="true"') ||
+        !googleOffHtml.includes('data-cloud-sync-conflict-prompt="true"') ||
+        !googleOffHtml.includes(copy.errors.quota_exceeded) ||
+        /upgrade to blaze|enable billing|billing account/i.test(googleOffHtml) ||
+        /\bAI Import\b/i.test(googleOffHtml) ||
+        /\bAI Import\b/i.test(offlineHtml)
+      ) {
+        throw new Error(`[${lang}] CloudSyncPanel SSR failed opt-in, conflict, offline, or free-tier/naming checks`);
+      }
+    }
+
+    for (const relPath of [
+      'src/security/cloudSyncCrypto.ts',
+      'src/security/cloudSyncService.ts',
+      'src/data/cloudSyncCopy.ts',
+      'src/components/CloudSyncPanel.tsx',
+    ]) {
+      const src = readFileSync(resolve(process.cwd(), relPath), 'utf8');
+      if (/\bconsole\.(log|debug|info|warn|error)\s*\(/.test(src)) {
+        throw new Error(`Forbidden console.* call detected in ${relPath}`);
+      }
+      if (/\bonSnapshot\s*\(/.test(src)) {
+        throw new Error(`Forbidden real-time onSnapshot listener detected in ${relPath}`);
+      }
+      if (/upgrade to blaze|enable billing/i.test(src)) {
+        throw new Error(`Forbidden billing/Blaze upgrade path detected in ${relPath}`);
+      }
+    }
+
+    record(
+      'Batch 20: Production Opt-In Google Encrypted Cloud Sync (Option A · Firestore · $0 Free Tier)',
+      true,
+      'Verified OFF-by-default opt-in, PBKDF2-SHA256 (310k) + AES-256-GCM dual-wrap (Passphrase + 24-Char Recovery Key), zero plaintext leakage, cross-UID AAD protection, re-wrap-only passphrase change & recovery rotation, no-op hash write skip, transactional conflict detection + Keep Local/Keep Remote/Merge Both, client+rules size caps, offline/quota error paths, remote delete, firestore.rules contract, and EN/BN SSR with 0 real Firestore writes'
+    );
+  } catch (err) {
+    record(
+      'Batch 20: Production Opt-In Google Encrypted Cloud Sync (Option A · Firestore · $0 Free Tier)',
       false,
       String(err)
     );
