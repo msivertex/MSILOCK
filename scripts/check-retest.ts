@@ -6840,6 +6840,11 @@ async function run() {
     const authRewriteIdx = rewrites.findIndex(
       (r) => r.source === '/__/auth/:path*' && r.destination === 'https://msi-lock.firebaseapp.com/__/auth/:path*'
     );
+    const firebaseRewriteIdx = rewrites.findIndex(
+      (r) =>
+        r.source === '/__/firebase/:path*' &&
+        r.destination === 'https://msi-lock.firebaseapp.com/__/firebase/:path*'
+    );
     const privacyRewriteIdx = rewrites.findIndex(
       (r) => r.source === '/privacy' && r.destination === '/privacy.html'
     );
@@ -6849,14 +6854,30 @@ async function run() {
     const spaFallbackIdx = rewrites.findIndex((r) => r.destination === '/index.html');
     const rewriteSource = spaFallbackIdx >= 0 ? rewrites[spaFallbackIdx].source : '';
     const rewriteRegex = new RegExp(`^${rewriteSource}$`);
-    const globalHeaders = vercelCfg.headers?.find((h) => h.source === '/(.*)')?.headers ?? [];
+
+    // Scoped strict app headers must cover normal app routes but MUST NOT match /__/auth/* or /__/firebase/*
+    const appHeaderBlock = vercelCfg.headers?.find(
+      (h) => h.source !== '/__/auth/(.*)' && h.headers.some((hdr) => hdr.key === 'X-Frame-Options' && hdr.value === 'DENY')
+    );
+    const appHeaderRegex = appHeaderBlock ? new RegExp(`^${appHeaderBlock.source}$`) : null;
+    const globalHeaders = appHeaderBlock?.headers ?? [];
     const vercelCsp = globalHeaders.find((h) => h.key === 'Content-Security-Policy')?.value ?? '';
     const vercelCoop = globalHeaders.find((h) => h.key === 'Cross-Origin-Opener-Policy')?.value ?? '';
+
+    // Dedicated Firebase Auth handler headers for /__/auth/(.*)
+    const authHeaderBlock = vercelCfg.headers?.find((h) => h.source === '/__/auth/(.*)');
+    const authHeaders = authHeaderBlock?.headers ?? [];
+    const authCsp = authHeaders.find((h) => h.key === 'Content-Security-Policy')?.value ?? '';
+    const authXfo = authHeaders.find((h) => h.key === 'X-Frame-Options')?.value ?? '';
+    const authCoop = authHeaders.find((h) => h.key === 'Cross-Origin-Opener-Policy')?.value ?? '';
+
     const mustNotRewrite = [
       '/api',
       '/api/ai-import/status',
       '/api/ai-import/photo',
       '/__/auth/handler',
+      '/__/auth/iframe',
+      '/__/firebase/init.json',
       '/privacy',
       '/privacy.html',
       '/terms',
@@ -6870,27 +6891,58 @@ async function run() {
       '/google141a5a7b9b7796e9.html',
     ];
     const mustRewrite = ['/', '/settings', '/vault/entry'];
+    const strictHeadersMustNotMatch = [
+      '/__/auth/handler',
+      '/__/auth/iframe',
+      '/__/auth/handler.js',
+      '/__/firebase/init.json',
+    ];
+    const strictHeadersMustMatch = ['/', '/settings', '/privacy', '/terms', '/api/ai-import/status'];
+
     if (
       vercelCfg.buildCommand !== 'npm run build' ||
       vercelCfg.outputDirectory !== 'dist' ||
       vercelCfg.framework !== 'vite' ||
       authRewriteIdx < 0 ||
+      firebaseRewriteIdx < 0 ||
       privacyRewriteIdx < 0 ||
       termsRewriteIdx < 0 ||
       spaFallbackIdx < 0 ||
       authRewriteIdx >= spaFallbackIdx ||
+      firebaseRewriteIdx >= spaFallbackIdx ||
       privacyRewriteIdx >= spaFallbackIdx ||
       termsRewriteIdx >= spaFallbackIdx ||
       mustNotRewrite.some((p) => rewriteRegex.test(p)) ||
       mustRewrite.some((p) => !rewriteRegex.test(p)) ||
+      !appHeaderRegex ||
+      strictHeadersMustNotMatch.some((p) => appHeaderRegex.test(p)) ||
+      strictHeadersMustMatch.some((p) => !appHeaderRegex.test(p)) ||
+      !vercelCsp.includes("script-src 'self'") ||
+      vercelCsp.includes("script-src 'self' 'unsafe-inline'") ||
+      !vercelCsp.includes("frame-ancestors 'none'") ||
+      !vercelCsp.includes('https://msilock.vercel.app') ||
       !vercelCsp.includes('https://msi-lock.firebaseapp.com') ||
       vercelCsp.includes('lateral-sandbox') ||
       !vercelCsp.includes('https://identitytoolkit.googleapis.com') ||
+      !vercelCsp.includes('https://securetoken.googleapis.com') ||
       !vercelCsp.includes('https://firestore.googleapis.com') ||
+      !vercelCsp.includes('https://www.googleapis.com') ||
       !vercelCsp.includes('https://accounts.google.com') ||
-      vercelCoop !== 'same-origin-allow-popups'
+      vercelCoop !== 'same-origin-allow-popups' ||
+      !authHeaderBlock ||
+      !authCsp.includes("script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com") ||
+      !authCsp.includes("frame-src 'self' https://accounts.google.com https://apis.google.com") ||
+      !authCsp.includes('https://identitytoolkit.googleapis.com') ||
+      !authCsp.includes('https://securetoken.googleapis.com') ||
+      !authCsp.includes('https://www.googleapis.com') ||
+      !authCsp.includes("frame-ancestors 'self'") ||
+      authCsp.includes("frame-ancestors 'none'") ||
+      authXfo.toUpperCase() === 'DENY' ||
+      authCoop === 'same-origin'
     ) {
-      throw new Error('vercel.json rewrite swallowed /api/*, /__/auth/*, /privacy, /terms, or static asset, or missing Firebase CSP / COOP allow-popups');
+      throw new Error(
+        'vercel.json rewrite or scoped Firebase Auth / app CSP headers check failed'
+      );
     }
 
     const pkgJson = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as {
